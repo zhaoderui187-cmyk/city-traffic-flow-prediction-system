@@ -1,0 +1,47 @@
+flowchart LR
+    subgraph D["数据层"]
+        D1["PEMSD4 真实流量数据集"]
+        D2["TrafficGenerator 模拟场景数据"]
+        D3["标准数据文件<br/>.geo / .rel / .dyna / config.json"]
+    end
+
+    subgraph E["引擎层"]
+        E1["framework_adapter.py"]
+        E2["training_backend.py"]
+        E3["runtime_cache 运行缓存"]
+    end
+
+    subgraph M["模型层"]
+        M1["AGCRN 训练脚本"]
+        M2["稳定权重文件<br/>agcrn_pemsd4_latest.m"]
+    end
+
+    subgraph S["服务层"]
+        S1["PersistentInferenceEngine"]
+        S2["FastAPI /api/predict"]
+        S3["FastAPI /api/llm_decision"]
+    end
+
+    subgraph V["展示层"]
+        V1["React + Vite 前端页面"]
+        V2["KPI 面板"]
+        V3["流量预测曲线图"]
+    end
+
+    subgraph L["决策层"]
+        L1["DeepSeek API 接口"]
+        L2["结构化疏导建议"]
+        L3["优化系数与绿色曲线"]
+    end
+
+    D1 --> D3 --> E1
+    D2 --> D3
+    E1 --> M1
+    E2 --> M1 --> M2
+    M2 --> S1
+    E3 --> S1
+    V1 --> S2 --> S1
+    S1 --> S2 --> V2
+    S2 --> V3
+    V1 --> S3 --> L1 --> L2
+    L2 --> S3 --> L3 --> V3

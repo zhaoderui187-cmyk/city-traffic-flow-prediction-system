@@ -6,7 +6,7 @@ service in `my_traffic_system/api_server.py`.
 ## Files
 
 - `types.ts`: request/response types and Recharts point schema
-- `api.ts`: fetch wrappers for `/api/predict` and `/api/llm_decision`
+- `trafficApi.ts`: fetch wrappers for `/api/predict` and `/api/llm_decision`
 - `chartAdapters.ts`: backend response normalization and chart data builders
 - `TrafficForecastChart.tsx`: example Recharts line chart component
 - `index.ts`: barrel exports

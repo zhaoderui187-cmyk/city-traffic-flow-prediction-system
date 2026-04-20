@@ -1,0 +1,13 @@
+flowchart TD
+    A["准备 PEMSD4 数据集"] --> B["读取 config.json 与原子文件"]
+    B --> C["调用 train_flow_model.py"]
+    C --> D["进入 engine/training_backend.py"]
+    D --> E["构建 AGCRN 训练配置"]
+    E --> F["执行训练、验证与测试"]
+    F --> G["选取验证集表现最佳的权重"]
+    G --> H["导出 agcrn_pemsd4_latest.m"]
+    G --> I["导出 agcrn_pemsd4_latest.json"]
+    G --> J["同步评估结果到 runtime_cache"]
+    H --> K["供常驻推理引擎加载"]
+    I --> K
+    J --> K

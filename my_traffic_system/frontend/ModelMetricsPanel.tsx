@@ -28,9 +28,9 @@ function MetricChip({
   value: string;
 }): JSX.Element {
   return (
-    <div className="rounded-2xl border border-slate-800 bg-slate-950/80 px-4 py-3">
+    <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
       <div className="text-[11px] tracking-[0.22em] text-slate-500">{label}</div>
-      <div className="mt-2 text-lg font-semibold text-white">{value}</div>
+      <div className="mt-2 text-lg font-semibold text-slate-900">{value}</div>
     </div>
   );
 }
@@ -43,11 +43,11 @@ export function ModelMetricsPanel({
   }
 
   return (
-    <section className="rounded-[24px] border border-slate-800 bg-slate-900/95 p-4">
+    <section className="rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm">
       <div className="mb-3">
-        <div className="text-xs uppercase tracking-[0.24em] text-violet-300">模型评估指标</div>
-        <h2 className="mt-1 text-lg font-semibold text-white">测试集评估结果</h2>
-        <p className="mt-1 text-sm text-slate-400">
+        <div className="text-xs uppercase tracking-[0.24em] text-violet-600">模型评估指标</div>
+        <h2 className="mt-1 text-lg font-semibold text-slate-900">测试集评估结果</h2>
+        <p className="mt-1 text-sm text-slate-500">
           展示当前部署模型在测试集上的真实评估结果，默认采用 masked 指标避免零值导致的 MAPE 异常。
         </p>
       </div>
@@ -60,17 +60,17 @@ export function ModelMetricsPanel({
         <MetricChip label="平均 EVAR" value={formatMetric(metrics.averages.evar, 4)} />
       </div>
 
-      <div className="mt-3 flex flex-wrap gap-2 text-sm text-slate-300">
-        <span className="rounded-full border border-slate-800 bg-slate-950 px-3 py-1">
+      <div className="mt-3 flex flex-wrap gap-2 text-sm text-slate-600">
+        <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
           评估步长：{metrics.num_horizons}
         </span>
-        <span className="rounded-full border border-slate-800 bg-slate-950 px-3 py-1">
+        <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
           末步 MAE：{formatMetric(metrics.last_horizon.masked_mae, 3)}
         </span>
-        <span className="rounded-full border border-slate-800 bg-slate-950 px-3 py-1">
+        <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
           末步 RMSE：{formatMetric(metrics.last_horizon.masked_rmse, 3)}
         </span>
-        <span className="rounded-full border border-slate-800 bg-slate-950 px-3 py-1">
+        <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
           末步 R²：{formatMetric(metrics.last_horizon.r2, 4)}
         </span>
       </div>

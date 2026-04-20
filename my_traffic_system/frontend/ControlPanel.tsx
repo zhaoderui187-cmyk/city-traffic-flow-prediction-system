@@ -37,9 +37,9 @@ function LabelRow({
   value: string;
 }): JSX.Element {
   return (
-    <div className="flex items-center justify-between text-sm text-slate-200">
+    <div className="flex items-center justify-between text-sm text-slate-700">
       <span>{label}</span>
-      <span className="font-mono text-cyan-300">{value}</span>
+      <span className="font-mono text-sky-700">{value}</span>
     </div>
   );
 }
@@ -51,11 +51,11 @@ export function ControlPanel({
   onTrafficContextChange,
 }: ControlPanelProps): JSX.Element {
   return (
-    <aside className="rounded-[24px] border border-slate-800 bg-slate-900/95 p-4">
+    <aside className="rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm">
       <div className="mb-4">
-        <div className="text-xs uppercase tracking-[0.24em] text-cyan-300">情景参数</div>
-        <h2 className="mt-1 text-lg font-semibold text-white">外部场景输入</h2>
-        <p className="mt-2 text-sm leading-6 text-slate-400">
+        <div className="text-xs uppercase tracking-[0.24em] text-sky-600">情景参数</div>
+        <h2 className="mt-1 text-lg font-semibold text-slate-900">外部场景输入</h2>
+        <p className="mt-2 text-sm leading-6 text-slate-500">
           调整关键扰动参数，观察短时交通流量预测结果的变化。
         </p>
       </div>
@@ -75,7 +75,7 @@ export function ControlPanel({
                 rainfall_mm: Number(event.target.value),
               });
             }}
-            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-slate-800 accent-cyan-400"
+            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-slate-200 accent-sky-500"
           />
         </label>
 
@@ -93,7 +93,7 @@ export function ControlPanel({
                 large_event_density: Number(event.target.value),
               });
             }}
-            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-slate-800 accent-emerald-400"
+            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-slate-200 accent-emerald-500"
           />
         </label>
 
@@ -111,12 +111,12 @@ export function ControlPanel({
                 congestion_index: Number(event.target.value),
               });
             }}
-            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-slate-800 accent-orange-400"
+            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-slate-200 accent-amber-500"
           />
         </label>
 
         <label className="block space-y-2">
-          <span className="text-sm text-slate-300">时段类型</span>
+          <span className="text-sm text-slate-700">时段类型</span>
           <select
             value={trafficContext.peak_period}
             onChange={(event) => {
@@ -127,7 +127,7 @@ export function ControlPanel({
                 hotspots: updateHotspotsForPeak(nextPeak),
               });
             }}
-            className="w-full rounded-2xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 outline-none transition focus:border-cyan-400"
+            className="w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 text-slate-800 outline-none transition focus:border-sky-400"
           >
             {PEAK_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>

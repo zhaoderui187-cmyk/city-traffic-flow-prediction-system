@@ -36,19 +36,20 @@ export function TrafficForecastChart({
   return (
     <ResponsiveContainer width="100%" height={height}>
       <LineChart data={data} margin={{ top: 16, right: 24, left: 8, bottom: 8 }}>
-        <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.18)" />
-        <XAxis dataKey="timeLabel" tick={{ fill: "#94a3b8", fontSize: 12 }} axisLine={false} tickLine={false} />
-        <YAxis tick={{ fill: "#94a3b8", fontSize: 12 }} axisLine={false} tickLine={false} />
+        <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.22)" />
+        <XAxis dataKey="timeLabel" tick={{ fill: "#475569", fontSize: 12 }} axisLine={false} tickLine={false} />
+        <YAxis tick={{ fill: "#475569", fontSize: 12 }} axisLine={false} tickLine={false} />
         <Tooltip
           contentStyle={{
-            backgroundColor: "#020617",
-            border: "1px solid rgba(148,163,184,0.2)",
+            backgroundColor: "#ffffff",
+            border: "1px solid rgba(148,163,184,0.28)",
             borderRadius: 16,
-            color: "#e2e8f0",
+            color: "#0f172a",
+            boxShadow: "0 12px 30px rgba(15,23,42,0.08)",
           }}
           formatter={(value) => formatTooltipValue(value as number)}
         />
-        <Legend wrapperStyle={{ color: "#cbd5e1", fontSize: "12px" }} />
+        <Legend wrapperStyle={{ color: "#334155", fontSize: "12px" }} />
 
         {hasActualTraffic && (
           <Line

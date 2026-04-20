@@ -13,14 +13,10 @@ import numpy as np
 import pandas as pd
 import torch
 
-from libcity.config import ConfigParser
-from libcity.data import get_dataset
-from libcity.data.batch import Batch
-from libcity.utils import get_model
+from my_traffic_system.engine import Batch, ConfigParser, REPO_ROOT, get_dataset, get_model
 
 
 LOGGER = logging.getLogger("my_traffic_system.persistent_inference")
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _normalize_large_event_density(value: float) -> float:
@@ -90,7 +86,7 @@ class PersistentEngineKey:
     config_signature: str
 
 
-class PersistentLibCityEngine:
+class PersistentInferenceEngine:
     def __init__(
         self,
         model_name: str,
@@ -505,7 +501,7 @@ class PersistentLibCityEngine:
 
 class PersistentEngineManager:
     def __init__(self) -> None:
-        self._engines: Dict[PersistentEngineKey, PersistentLibCityEngine] = {}
+        self._engines: Dict[PersistentEngineKey, PersistentInferenceEngine] = {}
         self._lock = threading.Lock()
 
     def get_engine(
@@ -515,7 +511,7 @@ class PersistentEngineManager:
         weights_path: Path,
         merged_overrides: Dict[str, Any],
         load_weights_fn,
-    ) -> PersistentLibCityEngine:
+    ) -> PersistentInferenceEngine:
         engine_key = PersistentEngineKey(
             model_name=model_name,
             dataset_name=dataset_name,
@@ -526,7 +522,7 @@ class PersistentEngineManager:
         with self._lock:
             engine = self._engines.get(engine_key)
             if engine is None:
-                engine = PersistentLibCityEngine(
+                engine = PersistentInferenceEngine(
                     model_name=model_name,
                     dataset_name=dataset_name,
                     weights_path=weights_path,

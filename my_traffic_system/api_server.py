@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import shutil
-import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib import error as urllib_error
@@ -18,16 +17,16 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-os.chdir(REPO_ROOT)
-
-from libcity.config import ConfigParser
-from libcity.data import get_dataset
-from libcity.utils import get_model
 from my_traffic_system.data_generator import TrafficGenerator
+from my_traffic_system.engine import (
+    ConfigParser,
+    LEGACY_CACHE_ROOT,
+    REPO_ROOT,
+    RUNTIME_CACHE_ROOT,
+    get_dataset,
+    get_model,
+)
+from my_traffic_system.persistence import record_decision, record_prediction, record_service_log
 from my_traffic_system.persistent_inference import PersistentEngineManager
 
 
@@ -41,6 +40,8 @@ if not LOGGER.handlers:
 SUPPORTED_MODELS = {"AGCRN"}
 PERSISTENT_MODELS = {"AGCRN"}
 DEFAULT_PERSISTENT_DATASET = "PEMSD4"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+DEFAULT_DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
 DEFAULT_QWEN_MODEL = "qwen-plus"
 DEFAULT_QWEN_API_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 LOCAL_SETTINGS_PATH = REPO_ROOT / "my_traffic_system" / "local_settings.json"
@@ -48,6 +49,30 @@ RESERVED_CONFIG_KEYS = {"task", "model", "dataset", "saved_model", "train", "exp
 ENGINE_MANAGER = PersistentEngineManager()
 MODEL_METRICS_CACHE: Dict[str, Dict[str, Any]] = {}
 LOCAL_SETTINGS_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _persist_prediction_nonblocking(request: PredictRequest, response: Dict[str, Any]) -> None:
+    try:
+        record_id = record_prediction(request.model_dump(), response)
+        response["prediction_record_id"] = record_id
+    except Exception as exc:
+        LOGGER.warning("Failed to persist prediction record: %s", exc)
+        try:
+            record_service_log("prediction_persistence", "WARNING", f"Failed to persist prediction: {exc}")
+        except Exception:
+            return
+
+
+def _persist_decision_nonblocking(request: LLMDecisionRequest, response: Dict[str, Any]) -> None:
+    try:
+        record_id = record_decision(request.model_dump(), response)
+        response["decision_record_id"] = record_id
+    except Exception as exc:
+        LOGGER.warning("Failed to persist decision record: %s", exc)
+        try:
+            record_service_log("decision_persistence", "WARNING", f"Failed to persist decision: {exc}")
+        except Exception:
+            return
 
 
 def _load_local_settings() -> Dict[str, Any]:
@@ -60,7 +85,8 @@ def _load_local_settings() -> Dict[str, Any]:
         return LOCAL_SETTINGS_CACHE
 
     try:
-        loaded = json.loads(LOCAL_SETTINGS_PATH.read_text(encoding="utf-8"))
+        # Accept UTF-8 files saved with or without BOM from Windows editors.
+        loaded = json.loads(LOCAL_SETTINGS_PATH.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
         LOGGER.warning("Failed to read local settings from %s, falling back to env/defaults.", LOCAL_SETTINGS_PATH)
         LOCAL_SETTINGS_CACHE = {}
@@ -103,7 +129,7 @@ class PredictRequest(BaseModel):
     config_json_path: Optional[str] = None
     generator_params: Dict[str, Any] = Field(default_factory=dict)
     traffic_context: Dict[str, Any] = Field(default_factory=dict)
-    libcity_overrides: Dict[str, Any] = Field(default_factory=dict)
+    runtime_overrides: Dict[str, Any] = Field(default_factory=dict)
     dataset_name: str = DEFAULT_PERSISTENT_DATASET
     sample_offset: int = 0
     runtime_dataset_name: Optional[str] = None
@@ -122,7 +148,7 @@ class LLMDecisionRequest(BaseModel):
 app = FastAPI(
     title="My Traffic System API",
     version="0.1.0",
-    description="Expose LibCity traffic forecasting inference to frontend clients.",
+    description="Provide traffic flow prediction and decision analysis services for frontend clients.",
 )
 
 _cors_origins = _parse_cors_origins()
@@ -209,14 +235,17 @@ def _find_evaluation_csv(model_name: str, dataset_name: str, weights_path: Path)
             config_snapshot = {}
         exp_id = config_snapshot.get("exp_id")
         if exp_id is not None:
-            evaluate_dir = REPO_ROOT / "libcity" / "cache" / str(exp_id) / "evaluate_cache"
-            if evaluate_dir.exists():
-                candidate_paths.extend(sorted(evaluate_dir.glob("*.csv"), key=lambda item: item.stat().st_mtime, reverse=True))
+            for cache_root in (RUNTIME_CACHE_ROOT, LEGACY_CACHE_ROOT):
+                evaluate_dir = cache_root / str(exp_id) / "evaluate_cache"
+                if evaluate_dir.exists():
+                    candidate_paths.extend(
+                        sorted(evaluate_dir.glob("*.csv"), key=lambda item: item.stat().st_mtime, reverse=True)
+                    )
 
-    cache_root = REPO_ROOT / "libcity" / "cache"
-    if cache_root.exists():
-        pattern = f"*_{model_name}_{dataset_name}.csv"
-        candidate_paths.extend(sorted(cache_root.rglob(pattern), key=lambda item: item.stat().st_mtime, reverse=True))
+    pattern = f"*_{model_name}_{dataset_name}.csv"
+    for cache_root in (RUNTIME_CACHE_ROOT, LEGACY_CACHE_ROOT):
+        if cache_root.exists():
+            candidate_paths.extend(sorted(cache_root.rglob(pattern), key=lambda item: item.stat().st_mtime, reverse=True))
 
     seen: set[str] = set()
     for path in candidate_paths:
@@ -302,7 +331,7 @@ def _export_runtime_dataset(
     scaler = str(merged_overrides.get("scaler", "standard"))
     ext_scaler = str(merged_overrides.get("ext_scaler", "standard"))
 
-    exported_paths = generator.export_to_libcity_format(
+    exported_paths = generator.export_dataset_format(
         dataset_name=runtime_dataset_name,
         output_root=str(REPO_ROOT / "raw_data"),
         overwrite=True,
@@ -320,7 +349,7 @@ def _export_runtime_dataset(
     }
 
 
-def _build_libcity_args(merged_overrides: Dict[str, Any]) -> Dict[str, Any]:
+def _build_runtime_args(merged_overrides: Dict[str, Any]) -> Dict[str, Any]:
     other_args = dict(merged_overrides)
     other_args["gpu"] = bool(other_args.get("gpu", False))
     other_args["cache_dataset"] = False
@@ -368,7 +397,7 @@ def _load_weights(model: torch.nn.Module, weights_path: Path, strict: bool = Tru
             status_code=400,
             detail=(
                 f"Unsupported weights format in {weights_path}. Expected a raw state_dict, "
-                "a {'model_state_dict': ...} checkpoint, or a LibCity tuple checkpoint."
+                "a {'model_state_dict': ...} checkpoint, or a tuple checkpoint."
             ),
         )
 
@@ -384,7 +413,7 @@ def _load_weights(model: torch.nn.Module, weights_path: Path, strict: bool = Tru
     raise HTTPException(
         status_code=400,
         detail=(
-            "Failed to load weights into the LibCity model. "
+            "Failed to load weights into the prediction model. "
             "This usually means the request config does not match the training-time model architecture. "
             f"Last load error: {load_errors[-1] if load_errors else 'unknown'}"
         ),
@@ -633,7 +662,7 @@ def _normalize_adjustments(adjustments: Any, horizon_steps: int) -> List[float]:
     if not isinstance(adjustments, list) or not adjustments:
         raise HTTPException(
             status_code=502,
-            detail="Qwen response is missing a valid optimized_adjustments array.",
+            detail="LLM response is missing a valid optimized_adjustments array.",
         )
 
     normalized: List[float] = []
@@ -643,7 +672,7 @@ def _normalize_adjustments(adjustments: Any, horizon_steps: int) -> List[float]:
         except (TypeError, ValueError) as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Qwen returned a non-numeric adjustment value: {item!r}",
+                detail=f"LLM returned a non-numeric adjustment value: {item!r}",
             ) from exc
         normalized.append(round(float(max(0.7, min(1.0, value))), 4))
 
@@ -652,7 +681,7 @@ def _normalize_adjustments(adjustments: Any, horizon_steps: int) -> List[float]:
     return normalized[:horizon_steps]
 
 
-def _normalize_qwen_decision_payload(payload: Any, horizon_steps: int) -> Dict[str, Any]:
+def _normalize_llm_decision_payload(payload: Any, horizon_steps: int) -> Dict[str, Any]:
     if isinstance(payload, str):
         payload = _strip_markdown_code_fence(payload)
         try:
@@ -660,13 +689,13 @@ def _normalize_qwen_decision_payload(payload: Any, horizon_steps: int) -> Dict[s
         except json.JSONDecodeError as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Qwen response was not valid JSON: {exc}",
+                detail=f"LLM response was not valid JSON: {exc}",
             ) from exc
 
     if not isinstance(payload, dict):
         raise HTTPException(
             status_code=502,
-            detail="Qwen response content must be a JSON object.",
+            detail="LLM response content must be a JSON object.",
         )
 
     strategy_summary = str(
@@ -703,7 +732,7 @@ def _normalize_qwen_decision_payload(payload: Any, horizon_steps: int) -> Dict[s
     }
 
 
-def _build_qwen_request_payload(prompt_package: Dict[str, str], model_name: str) -> Dict[str, Any]:
+def _build_llm_request_payload(prompt_package: Dict[str, str], model_name: str) -> Dict[str, Any]:
     return {
         "model": model_name,
         "messages": [
@@ -714,7 +743,7 @@ def _build_qwen_request_payload(prompt_package: Dict[str, str], model_name: str)
     }
 
 
-def _build_mock_qwen_result(
+def _build_mock_llm_result(
     congestion_metrics: Dict[str, Any],
     horizon_steps: int,
     model_name: str,
@@ -736,61 +765,33 @@ def _build_mock_qwen_result(
     return result
 
 
-def _call_qwen_api(
+def _call_llm_provider(
+    *,
+    provider_label: str,
+    api_key: str,
+    model_name: str,
+    api_url: str,
+    timeout_seconds: int,
     prompt_package: Dict[str, str],
     congestion_metrics: Dict[str, Any],
     horizon_steps: int,
 ) -> Dict[str, Any]:
-    qwen_api_key = _get_setting("QWEN_API_KEY", "").strip()
-    qwen_model = _get_setting("QWEN_MODEL", DEFAULT_QWEN_MODEL).strip() or DEFAULT_QWEN_MODEL
-    masked_api_key = _mask_secret(qwen_api_key)
-
-    if _env_flag("QWEN_FORCE_MOCK", default=False):
-        LOGGER.warning(
-            "QWEN_FORCE_MOCK is enabled; using mock traffic commander decision. model=%s api_key=%s",
-            qwen_model,
-            masked_api_key,
-        )
-        return _build_mock_qwen_result(
-            congestion_metrics,
-            horizon_steps,
-            qwen_model,
-            bool(qwen_api_key),
-            provider="qwen-mock",
-            is_fallback=False,
-        )
-
-    if not qwen_api_key:
-        fallback_reason = (
-            "QWEN_API_KEY is not configured, so the server fell back to the local mock traffic commander."
-        )
-        LOGGER.warning("%s api_key=%s", fallback_reason, masked_api_key)
-        return _build_mock_qwen_result(
-            congestion_metrics,
-            horizon_steps,
-            qwen_model,
-            False,
-            provider="qwen-mock-fallback",
-            is_fallback=True,
-            fallback_reason=fallback_reason,
-        )
-
-    qwen_api_url = _get_setting("QWEN_API_URL", DEFAULT_QWEN_API_URL).strip() or DEFAULT_QWEN_API_URL
-    timeout_seconds = max(5, int(_get_setting("QWEN_TIMEOUT_SECONDS", "30")))
-    payload = _build_qwen_request_payload(prompt_package, qwen_model)
+    masked_api_key = _mask_secret(api_key)
+    payload = _build_llm_request_payload(prompt_package, model_name)
     request_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     LOGGER.info(
-        "Calling Qwen API. model=%s url=%s timeout=%ss api_key=%s",
-        qwen_model,
-        qwen_api_url,
+        "Calling %s API. model=%s url=%s timeout=%ss api_key=%s",
+        provider_label,
+        model_name,
+        api_url,
         timeout_seconds,
         masked_api_key,
     )
     request = urllib_request.Request(
-        qwen_api_url,
+        api_url,
         data=request_body,
         headers={
-            "Authorization": f"Bearer {qwen_api_key}",
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         },
         method="POST",
@@ -802,47 +803,141 @@ def _call_qwen_api(
         response_json = json.loads(raw_response)
         choices = response_json.get("choices")
         if not isinstance(choices, list) or not choices:
-            raise ValueError(f"Qwen API returned no choices: {response_json}")
+            raise ValueError(f"{provider_label} API returned no choices: {response_json}")
 
         message = choices[0].get("message") if isinstance(choices[0], dict) else None
         if not isinstance(message, dict):
-            raise ValueError(f"Qwen API returned an invalid message payload: {choices[0]}")
+            raise ValueError(f"{provider_label} API returned an invalid message payload: {choices[0]}")
 
         content = message.get("content")
-        decision = _normalize_qwen_decision_payload(content, horizon_steps)
+        decision = _normalize_llm_decision_payload(content, horizon_steps)
         return {
-            "provider": "qwen-dashscope-compatible",
-            "model": str(response_json.get("model") or qwen_model),
+            "provider": provider_label.lower(),
+            "model": str(response_json.get("model") or model_name),
             "api_key_configured": True,
             "decision": decision,
             "is_fallback": False,
         }
     except urllib_error.HTTPError as exc:
         error_body = exc.read().decode("utf-8", errors="replace")
-        fallback_reason = f"Qwen API HTTP {exc.code}: {error_body[:400]}"
+        fallback_reason = f"{provider_label} API HTTP {exc.code}: {error_body[:400]}"
     except urllib_error.URLError as exc:
-        fallback_reason = f"Failed to reach Qwen API: {exc.reason}"
+        fallback_reason = f"Failed to reach {provider_label} API: {exc.reason}"
     except HTTPException as exc:
-        fallback_reason = f"Qwen response parse failed: {exc.detail}"
+        fallback_reason = f"{provider_label} response parse failed: {exc.detail}"
     except json.JSONDecodeError as exc:
-        fallback_reason = f"Qwen API returned invalid JSON: {exc}"
+        fallback_reason = f"{provider_label} API returned invalid JSON: {exc}"
     except Exception as exc:
-        fallback_reason = f"Unexpected Qwen API error: {type(exc).__name__}: {exc}"
+        fallback_reason = f"Unexpected {provider_label} API error: {type(exc).__name__}: {exc}"
 
     LOGGER.warning(
-        "Qwen API call failed; falling back to mock. model=%s api_key=%s reason=%s",
-        qwen_model,
+        "%s API call failed; falling back to mock. model=%s api_key=%s reason=%s",
+        provider_label,
+        model_name,
         masked_api_key,
         fallback_reason,
     )
-    return _build_mock_qwen_result(
+    return _build_mock_llm_result(
         congestion_metrics,
         horizon_steps,
-        qwen_model,
-        bool(qwen_api_key),
-        provider="qwen-mock-fallback",
+        model_name,
+        bool(api_key),
+        provider=f"{provider_label.lower()}-mock-fallback",
         is_fallback=True,
         fallback_reason=fallback_reason,
+    )
+
+
+def _call_llm_api(
+    prompt_package: Dict[str, str],
+    congestion_metrics: Dict[str, Any],
+    horizon_steps: int,
+) -> Dict[str, Any]:
+    deepseek_api_key = _get_setting("DEEPSEEK_API_KEY", "").strip()
+    deepseek_model = _get_setting("DEEPSEEK_MODEL", DEFAULT_DEEPSEEK_MODEL).strip() or DEFAULT_DEEPSEEK_MODEL
+    deepseek_api_url = _get_setting("DEEPSEEK_API_URL", DEFAULT_DEEPSEEK_API_URL).strip() or DEFAULT_DEEPSEEK_API_URL
+    deepseek_timeout = max(5, int(_get_setting("DEEPSEEK_TIMEOUT_SECONDS", "30")))
+
+    qwen_api_key = _get_setting("QWEN_API_KEY", "").strip()
+    qwen_model = _get_setting("QWEN_MODEL", DEFAULT_QWEN_MODEL).strip() or DEFAULT_QWEN_MODEL
+    qwen_api_url = _get_setting("QWEN_API_URL", DEFAULT_QWEN_API_URL).strip() or DEFAULT_QWEN_API_URL
+    qwen_timeout = max(5, int(_get_setting("QWEN_TIMEOUT_SECONDS", "30")))
+
+    preferred_provider = _get_setting("LLM_PROVIDER", "deepseek").strip().lower()
+
+    if _env_flag("LLM_FORCE_MOCK", default=False) or _env_flag("QWEN_FORCE_MOCK", default=False):
+        LOGGER.warning(
+            "LLM_FORCE_MOCK is enabled; using mock traffic commander decision."
+        )
+        active_model = deepseek_model if preferred_provider == "deepseek" else qwen_model
+        active_key = deepseek_api_key if preferred_provider == "deepseek" else qwen_api_key
+        return _build_mock_llm_result(
+            congestion_metrics,
+            horizon_steps,
+            active_model,
+            bool(active_key),
+            provider="llm-mock",
+            is_fallback=False,
+        )
+
+    provider_candidates = [
+        {
+            "name": "DeepSeek",
+            "enabled": bool(deepseek_api_key),
+            "api_key": deepseek_api_key,
+            "model": deepseek_model,
+            "api_url": deepseek_api_url,
+            "timeout": deepseek_timeout,
+        },
+        {
+            "name": "Qwen",
+            "enabled": bool(qwen_api_key),
+            "api_key": qwen_api_key,
+            "model": qwen_model,
+            "api_url": qwen_api_url,
+            "timeout": qwen_timeout,
+        },
+    ]
+    if preferred_provider == "qwen":
+        provider_candidates = [provider_candidates[1], provider_candidates[0]]
+
+    for provider in provider_candidates:
+        if provider["enabled"]:
+            return _call_llm_provider(
+                provider_label=str(provider["name"]),
+                api_key=str(provider["api_key"]),
+                model_name=str(provider["model"]),
+                api_url=str(provider["api_url"]),
+                timeout_seconds=int(provider["timeout"]),
+                prompt_package=prompt_package,
+                congestion_metrics=congestion_metrics,
+                horizon_steps=horizon_steps,
+            )
+
+    masked_deepseek_key = _mask_secret(deepseek_api_key)
+    masked_qwen_key = _mask_secret(qwen_api_key)
+    if not deepseek_api_key and not qwen_api_key:
+        fallback_reason = (
+            "No external LLM API key is configured, so the server fell back to the local mock traffic commander."
+        )
+        LOGGER.warning("%s deepseek_key=%s qwen_key=%s", fallback_reason, masked_deepseek_key, masked_qwen_key)
+        return _build_mock_llm_result(
+            congestion_metrics,
+            horizon_steps,
+            deepseek_model,
+            False,
+            provider="llm-mock-fallback",
+            is_fallback=True,
+            fallback_reason=fallback_reason,
+        )
+    return _build_mock_llm_result(
+        congestion_metrics,
+        horizon_steps,
+        deepseek_model,
+        False,
+        provider="llm-mock-fallback",
+        is_fallback=True,
+        fallback_reason="No usable LLM provider was available.",
     )
 
 
@@ -904,7 +999,7 @@ def _predict_with_runtime_dataset(
         runtime_dataset_dir = Path(runtime_artifacts["paths"]["dataset_dir"])
         generated = runtime_artifacts["generated"]
 
-        other_args = _build_libcity_args(merged_overrides)
+        other_args = _build_runtime_args(merged_overrides)
         config = ConfigParser(
             task="traffic_state_pred",
             model=model_name,
@@ -1006,16 +1101,23 @@ def predict(request: PredictRequest) -> Dict[str, Any]:
     weights_path = _resolve_user_path(request.weights_path)
 
     config_overrides = _load_optional_config_json(request.config_json_path)
-    merged_overrides = {**config_overrides, **request.libcity_overrides}
+    merged_overrides = {**config_overrides, **request.runtime_overrides}
 
     try:
         if model_name in PERSISTENT_MODELS:
-            return _predict_with_persistent_engine(request, model_name, weights_path, merged_overrides)
-        return _predict_with_runtime_dataset(request, model_name, weights_path, merged_overrides)
+            response = _predict_with_persistent_engine(request, model_name, weights_path, merged_overrides)
+        else:
+            response = _predict_with_runtime_dataset(request, model_name, weights_path, merged_overrides)
+        _persist_prediction_nonblocking(request, response)
+        return response
     except HTTPException:
         raise
     except Exception as exc:
         LOGGER.exception("Prediction request failed.")
+        try:
+            record_service_log("predict_request", "ERROR", f"Prediction failed: {exc}")
+        except Exception:
+            pass
         raise HTTPException(status_code=500, detail=f"Prediction failed: {exc}") from exc
 
 
@@ -1024,7 +1126,7 @@ def llm_decision(request: LLMDecisionRequest) -> Dict[str, Any]:
     congestion_metrics = request.congestion_metrics or {}
     horizon_steps = _infer_horizon_steps(request)
     prompt_package = _build_traffic_commander_prompt(congestion_metrics, horizon_steps)
-    llm_result = _call_qwen_api(prompt_package, congestion_metrics, horizon_steps)
+    llm_result = _call_llm_api(prompt_package, congestion_metrics, horizon_steps)
     decision = dict(llm_result["decision"])
     strategy_text = _build_strategy_text(decision)
     optimized_adjustments = decision["optimized_adjustments"]
@@ -1057,6 +1159,7 @@ def llm_decision(request: LLMDecisionRequest) -> Dict[str, Any]:
         response["fallback_reason"] = llm_result["fallback_reason"]
     if request.include_prompt_preview:
         response["prompt_preview"] = prompt_package
+    _persist_decision_nonblocking(request, response)
     return response
 
 

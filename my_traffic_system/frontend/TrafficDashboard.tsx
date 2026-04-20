@@ -135,8 +135,8 @@ function AIEngineBadge({
 }): JSX.Element {
   if (isDecisionLoading) {
     return (
-      <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/20 bg-cyan-400/10 px-3 py-1 text-xs text-cyan-300">
-        <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-400" />
+      <div className="inline-flex items-center gap-2 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-xs text-sky-700">
+        <span className="h-2 w-2 animate-pulse rounded-full bg-sky-500" />
         <span>AI 正在生成建议</span>
       </div>
     );
@@ -144,16 +144,16 @@ function AIEngineBadge({
 
   if (status.isFallback === true) {
     return (
-      <div className="inline-flex items-center gap-2 rounded-full border border-yellow-400/20 bg-yellow-400/10 px-3 py-1 text-xs text-yellow-300">
-        <span className="h-2 w-2 rounded-full bg-yellow-400" />
+      <div className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs text-amber-700">
+        <span className="h-2 w-2 rounded-full bg-amber-500" />
         <span>AI 容灾模式</span>
       </div>
     );
   }
 
   return (
-    <div className="inline-flex items-center gap-2 rounded-full border border-green-400/20 bg-green-400/10 px-3 py-1 text-xs text-green-300">
-      <span className="h-2 w-2 rounded-full bg-green-400" />
+    <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs text-emerald-700">
+      <span className="h-2 w-2 rounded-full bg-emerald-500" />
       <span>AI 在线决策</span>
     </div>
   );
@@ -186,18 +186,18 @@ function DecisionPanel({
   }
 
   return (
-    <section className="flex flex-col rounded-[24px] border border-slate-800 bg-slate-900/95 p-4 xl:h-[620px]">
+    <section className="flex flex-col rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm xl:h-[620px]">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="text-xs uppercase tracking-[0.24em] text-emerald-300">决策输出</div>
-          <h2 className="mt-1 text-lg font-semibold text-white">交通疏导建议</h2>
+          <div className="text-xs uppercase tracking-[0.24em] text-emerald-600">决策输出</div>
+          <h2 className="mt-1 text-lg font-semibold text-slate-900">交通疏导建议</h2>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onGenerate}
             disabled={!canGenerate || isDecisionLoading}
-            className="rounded-full border border-cyan-400/20 bg-cyan-400/10 px-3 py-1 text-xs text-cyan-300 transition hover:border-cyan-300/40 hover:bg-cyan-400/15 disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-xs text-sky-700 transition hover:border-sky-300 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isDecisionLoading ? "生成中..." : "生成AI建议"}
           </button>
@@ -206,23 +206,23 @@ function DecisionPanel({
       </div>
 
       {decisionErrorMessage ? (
-        <div className="mb-3 rounded-2xl border border-yellow-400/20 bg-yellow-400/10 px-4 py-3 text-sm text-yellow-100">
+        <div className="mb-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           {decisionErrorMessage}
         </div>
       ) : null}
 
-      <div className="mb-3 max-h-[220px] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-950 px-4 py-4 text-sm leading-7 text-slate-200">
+      <div className="mb-3 max-h-[220px] overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 px-4 py-4 text-sm leading-7 text-slate-700">
         {displayText}
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="mb-2 text-sm font-medium text-slate-200">历史决策记录</div>
+        <div className="mb-2 text-sm font-medium text-slate-800">历史决策记录</div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
           {history.length > 0 ? (
             history.map((item, index) => (
               <article
                 key={item.id}
-                className="rounded-2xl border border-slate-800 bg-slate-950/90 px-3 py-3 text-sm text-slate-200"
+                className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700"
               >
                 <div className="mb-2 flex items-center justify-between gap-2 text-xs text-slate-500">
                   <span>{index === 0 ? "最新结果" : `历史记录 ${index}`}</span>
@@ -233,8 +233,8 @@ function DecisionPanel({
                   <span
                     className={`rounded-full border px-2 py-1 text-[11px] ${
                       item.isFallback
-                        ? "border-yellow-400/20 bg-yellow-400/10 text-yellow-300"
-                        : "border-green-400/20 bg-green-400/10 text-green-300"
+                        ? "border-amber-200 bg-amber-50 text-amber-700"
+                        : "border-emerald-200 bg-emerald-50 text-emerald-700"
                     }`}
                   >
                     {index === 0
@@ -247,7 +247,7 @@ function DecisionPanel({
               </article>
             ))
           ) : (
-            <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-950/80 px-3 py-6 text-sm text-slate-400">
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-3 py-6 text-sm text-slate-500">
               当前尚无历史决策记录。
             </div>
           )}
@@ -339,7 +339,7 @@ export function TrafficDashboard({
           large_event_density: debouncedEnvironmentParams.large_event_density,
         },
         traffic_context: debouncedTrafficContext,
-        libcity_overrides: {
+        runtime_overrides: {
           output_window: horizonSteps,
         },
       };
@@ -494,33 +494,33 @@ export function TrafficDashboard({
 
           <ModelMetricsPanel metrics={modelMetrics} />
 
-          <section className="rounded-[24px] border border-slate-800 bg-slate-900/95 p-4">
+          <section className="rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="text-xs uppercase tracking-[0.24em] text-cyan-300">核心结果</div>
-                <h2 className="mt-1 text-lg font-semibold text-white">短时交通流量预测曲线</h2>
+                <div className="text-xs uppercase tracking-[0.24em] text-sky-600">核心结果</div>
+                <h2 className="mt-1 text-lg font-semibold text-slate-900">短时交通流量预测曲线</h2>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                <span className="rounded-full border border-slate-700 bg-slate-950 px-3 py-1">{modelName}</span>
-                <span className="rounded-full border border-slate-700 bg-slate-950 px-3 py-1">{datasetName}</span>
-                <span className="rounded-full border border-slate-700 bg-slate-950 px-3 py-1">节点 #{nodeIndex}</span>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">{modelName}</span>
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">{datasetName}</span>
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">节点 #{nodeIndex}</span>
               </div>
             </div>
 
             {predictionErrorMessage ? (
-              <div className="mb-3 rounded-2xl border border-rose-500/20 bg-rose-500/10 px-4 py-3 text-sm text-rose-100">
+              <div className="mb-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
                 {predictionErrorMessage}
               </div>
             ) : null}
 
             {isLoading ? (
-              <div className="flex h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-700 bg-slate-950 text-sm text-slate-400">
+              <div className="flex h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-sm text-slate-500">
                 正在执行在线推理，请稍候。
               </div>
             ) : chartData.length > 0 ? (
               <TrafficForecastChart data={chartData} height={320} />
             ) : (
-              <div className="flex h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-700 bg-slate-950 text-sm text-slate-400">
+              <div className="flex h-[320px] items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-sm text-slate-500">
                 当前尚无可展示的预测结果。
               </div>
             )}

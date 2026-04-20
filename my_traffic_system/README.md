@@ -1,8 +1,8 @@
 # 基于大数据的城市交通流量预测与决策推演系统
 
-本项目基于 LibCity 二次开发，当前主线已经统一为 `AGCRN + PEMSD4`，目标是把底层时空预测能力、在线情景推演、前端可视分析和基于大模型的交通疏导决策整合成一个可运行的城市交通流量预测系统。
+本项目当前主线已经统一为 `AGCRN + PEMSD4`，目标是把时空预测能力、在线情景推演、前端可视分析和基于大模型的交通疏导决策整合成一个可运行的城市交通流量预测系统。
 
-和原始 LibCity 相比，这一层更偏向“完整系统”而不是“单纯模型训练框架”：
+整体实现更偏向“完整系统”而不是“单纯模型训练脚本”：
 
 - 后端使用 FastAPI 暴露预测与决策接口
 - 前端使用 Vite + React + TypeScript + TailwindCSS
@@ -35,7 +35,7 @@
 
 - 生成具有早晚高峰特征的模拟交通流量序列
 - 支持降雨量、活动密集度等环境因子
-- 支持导出 LibCity 可直接加载的标准原子文件
+- 支持导出标准化交通时序数据文件
 - 可生成 `.geo`、`.rel`、`.dyna`、`.ext`、`config.json`
 
 说明：
@@ -67,7 +67,7 @@
 
 当前已实现：
 
-- 科技风仪表盘页面
+- 白色答辩展示页面
 - 独立 `ControlPanel` 控制面板
 - `KPIBoard` 指标卡片
 - Recharts 三线对比图
@@ -113,6 +113,10 @@ my_traffic_system/
 ├─ persistent_inference.py       # AGCRN + PEMSD4 常驻在线推理引擎
 ├─ train_flow_model.py           # 真实流量训练启动脚本
 ├─ data_generator.py             # 模拟流量数据生成器
+├─ engine/
+│  ├─ framework_adapter.py       # 训练与推理公共适配层
+│  └─ training_backend.py        # 训练阶段模型/执行器加载封装
+├─ runtime_cache/                # 运行期模型缓存与评估结果
 ├─ weights/
 │  ├─ agcrn_pemsd4_latest.m      # 默认稳定权重
 │  └─ agcrn_pemsd4_latest.json   # 对应配置快照
@@ -123,7 +127,7 @@ my_traffic_system/
 │  ├─ KPIBoard.tsx               # KPI 指标展示
 │  ├─ TrafficForecastChart.tsx   # 三线预测图
 │  ├─ SpatialAttentionHeatmap.tsx# D3 热力图
-│  ├─ api.ts                     # 前端 API 适配层
+│  ├─ trafficApi.ts              # 前端 API 适配层
 │  └─ package.json               # Vite 前端项目配置
 └─ README.md                     # 当前说明文档
 ```
@@ -131,7 +135,7 @@ my_traffic_system/
 数据集和缓存相关目录：
 
 - `raw_data/PEMSD4/`
-- `libcity/cache/`
+- `my_traffic_system/runtime_cache/`
 
 ## 5. 运行环境
 
@@ -155,7 +159,7 @@ pip install -r requirements.txt
 说明：
 
 - 仓库已做过 `NumPy 2.x` 兼容处理
-- 也兼容了部分 LibCity 老版本的可选依赖导入问题
+- 也兼容了部分旧版训练组件的可选依赖导入问题
 
 ### 5.2 前端建议环境
 
@@ -217,10 +221,10 @@ python my_traffic_system/train_flow_model.py --train false --gpu true --gpu_id 0
 
 ### 7.3 训练结果位置
 
-LibCity 训练缓存通常位于：
+系统训练缓存通常位于内部缓存目录，例如：
 
-- `libcity/cache/<exp_id>/model_cache/`
-- `libcity/cache/<exp_id>/evaluate_cache/`
+- `cache/<exp_id>/model_cache/`
+- `cache/<exp_id>/evaluate_cache/`
 
 本系统导出的稳定权重位于：
 
@@ -443,7 +447,7 @@ npm run build
 
 补充说明：
 
-- 当前源码中保留了本地演示用默认 Key，同时仍支持用环境变量覆盖
+- 当前支持通过本地配置文件或环境变量提供密钥
 - 正式部署时，建议移除源码中的默认 Key，改用环境变量或密钥管理服务
 - 日志输出已做脱敏处理，不会完整打印 Key
 
@@ -452,7 +456,7 @@ npm run build
 为保证这套系统在当前电脑环境下能直接运行，已经做了这些收口：
 
 - 统一主线到 `AGCRN + PEMSD4`
-- 修复 LibCity 对 `NumPy 2.x` 的旧别名兼容问题
+- 修复训练组件对 `NumPy 2.x` 的旧别名兼容问题
 - 修复部分可选依赖导致的导入阻塞问题
 - 修复评估阶段部分指标类型兼容问题
 - 前端构建升级为标准 `Vite + React + TypeScript`

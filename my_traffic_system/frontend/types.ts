@@ -31,7 +31,7 @@ export interface TrafficPredictRequest {
   config_json_path?: string;
   generator_params?: Record<string, JsonValue>;
   traffic_context?: TrafficContextState | Record<string, JsonValue>;
-  libcity_overrides?: Record<string, JsonValue>;
+  runtime_overrides?: Record<string, JsonValue>;
   runtime_dataset_name?: string;
   sample_offset?: number;
   horizon_steps?: number;

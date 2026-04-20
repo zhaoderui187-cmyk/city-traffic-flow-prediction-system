@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
-import os
+import logging
 import random
-import re
 import shutil
 import sys
 import tempfile
@@ -16,8 +14,9 @@ from typing import Any, Dict
 
 import numpy as np
 
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 
 def apply_numpy_compat_patches() -> Dict[str, str]:
@@ -67,13 +66,24 @@ def install_ray_stub_if_needed() -> bool:
 NUMPY_PATCHES = apply_numpy_compat_patches()
 RAY_STUBBED = install_ray_stub_if_needed()
 
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-os.chdir(REPO_ROOT)
+from my_traffic_system.engine import (
+    ConfigParser,
+    LEGACY_CACHE_ROOT,
+    REPO_ROOT,
+    RUNTIME_CACHE_ROOT,
+    get_dataset,
+    load_executor_instance,
+    load_model_instance,
+    set_random_seed,
+)
+from my_traffic_system.engine.framework_adapter import sync_legacy_directory_to_runtime
 
-from libcity.config import ConfigParser
-from libcity.data import get_dataset
-from libcity.utils import get_logger, set_random_seed
+LOGGER = logging.getLogger("my_traffic_system.train_flow_model")
+if not LOGGER.handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(levelname)s - %(message)s",
+    )
 
 
 def str2bool(value: str | bool) -> bool:
@@ -89,12 +99,12 @@ def str2bool(value: str | bool) -> bool:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Train a traffic flow prediction model on LibCity without touching LibCity core files.",
+        description="Train a traffic flow prediction model for this project using the local training pipeline.",
     )
-    parser.add_argument("--task", default="traffic_state_pred", help="LibCity task name.")
+    parser.add_argument("--task", default="traffic_state_pred", help="Training task name.")
     parser.add_argument("--model", default="AGCRN", help="Model name. Default is AGCRN for flow prediction.")
     parser.add_argument("--dataset", default="PEMSD4", help="Dataset name under raw_data/.")
-    parser.add_argument("--config_file", default=None, help="Optional LibCity JSON config override file.")
+    parser.add_argument("--config_file", default=None, help="Optional JSON config override file.")
     parser.add_argument("--saved_model", type=str2bool, default=True, help="Whether to save the trained model.")
     parser.add_argument("--train", type=str2bool, default=True, help="Whether to train before evaluation.")
     parser.add_argument("--gpu", type=str2bool, default=False, help="Whether to use GPU.")
@@ -117,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--cache_dataset",
         type=str2bool,
         default=False,
-        help="Whether to let LibCity cache processed dataset artifacts.",
+        help="Whether to cache processed dataset artifacts.",
     )
     parser.add_argument(
         "--pad_with_last_sample",
@@ -154,115 +164,6 @@ def build_other_args(args: argparse.Namespace) -> Dict[str, Any]:
     if args.eval_rate is not None:
         other_args["eval_rate"] = args.eval_rate
     return other_args
-
-
-def camel_to_snake(name: str) -> str:
-    first_pass = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
-    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", first_pass).lower()
-
-
-def load_class_from_file(module_name: str, file_path: Path, class_name: str):
-    if not file_path.exists():
-        raise FileNotFoundError(f"Unable to find module file for {class_name}: {file_path}")
-
-    spec = importlib.util.spec_from_file_location(module_name, file_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Unable to create import spec for {file_path}")
-
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-
-    try:
-        return getattr(module, class_name)
-    except AttributeError as exc:
-        raise AttributeError(f"Class {class_name} was not found in {file_path}") from exc
-
-
-def load_model_instance(config: ConfigParser, data_feature: Dict[str, Any]):
-    model_name = config["model"]
-    task = config["task"]
-
-    candidate_dirs = []
-    if task == "traffic_state_pred":
-        candidate_dirs = [
-            REPO_ROOT / "libcity" / "model" / "traffic_flow_prediction",
-            REPO_ROOT / "libcity" / "model" / "traffic_speed_prediction",
-        ]
-    else:
-        raise NotImplementedError(
-            f"Custom launcher currently supports task=traffic_state_pred only, but received {task}."
-        )
-
-    for candidate_dir in candidate_dirs:
-        candidate_file = candidate_dir / f"{model_name}.py"
-        if candidate_file.exists():
-            class_obj = load_class_from_file(
-                module_name=f"my_traffic_system.dynamic_model_{candidate_dir.name}_{model_name}",
-                file_path=candidate_file,
-                class_name=model_name,
-            )
-            return class_obj(config, data_feature)
-
-    search_roots = ", ".join(str(path) for path in candidate_dirs)
-    raise FileNotFoundError(f"Unable to locate model file for {model_name} under: {search_roots}")
-
-
-def install_executor_package_shim() -> None:
-    package_name = "libcity.executor"
-    abstract_module_name = "libcity.executor.abstract_executor"
-
-    if package_name in sys.modules and abstract_module_name in sys.modules:
-        return
-
-    package_dir = REPO_ROOT / "libcity" / "executor"
-    abstract_file = package_dir / "abstract_executor.py"
-
-    package_module = types.ModuleType(package_name)
-    package_module.__path__ = [str(package_dir.resolve())]
-    package_module.__package__ = package_name
-
-    abstract_spec = importlib.util.spec_from_file_location(abstract_module_name, abstract_file)
-    if abstract_spec is None or abstract_spec.loader is None:
-        raise ImportError(f"Unable to create import spec for executor shim: {abstract_file}")
-
-    abstract_module = importlib.util.module_from_spec(abstract_spec)
-    sys.modules[package_name] = package_module
-    sys.modules[abstract_module_name] = abstract_module
-    abstract_spec.loader.exec_module(abstract_module)
-
-    package_module.abstract_executor = abstract_module
-    if hasattr(abstract_module, "AbstractExecutor"):
-        package_module.AbstractExecutor = abstract_module.AbstractExecutor
-
-
-def load_executor_instance(config: ConfigParser, model, data_feature: Dict[str, Any]):
-    executor_name = config["executor"]
-    candidate_names = [
-        f"{camel_to_snake(executor_name)}.py",
-        f"{executor_name.replace('Executor', '').lower()}_executor.py",
-    ]
-    candidate_file = None
-    for filename in candidate_names:
-        file_path = REPO_ROOT / "libcity" / "executor" / filename
-        if file_path.exists():
-            candidate_file = file_path
-            break
-
-    if candidate_file is None:
-        raise FileNotFoundError(
-            f"Unable to locate executor file for {executor_name} under {REPO_ROOT / 'libcity' / 'executor'}."
-        )
-
-    install_executor_package_shim()
-    class_obj = load_class_from_file(
-        module_name=f"my_traffic_system.dynamic_executor_{executor_name}",
-        file_path=candidate_file,
-        class_name=executor_name,
-    )
-    return class_obj(config, model, data_feature)
-
-
 def export_artifacts_if_requested(
     args: argparse.Namespace,
     model_cache_file: str,
@@ -288,6 +189,25 @@ def export_artifacts_if_requested(
     return str(export_weights_path), str(exported_config_path)
 
 
+def build_runtime_model_cache_path(exp_id: int, model_name: str, dataset_name: str) -> Path:
+    cache_path = RUNTIME_CACHE_ROOT / str(exp_id) / "model_cache" / f"{model_name}_{dataset_name}.m"
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    return cache_path
+
+
+def resolve_existing_model_cache(exp_id: int, model_name: str, dataset_name: str) -> Path:
+    runtime_path = build_runtime_model_cache_path(exp_id, model_name, dataset_name)
+    if runtime_path.exists():
+        return runtime_path
+
+    legacy_path = LEGACY_CACHE_ROOT / str(exp_id) / "model_cache" / f"{model_name}_{dataset_name}.m"
+    if legacy_path.exists():
+        runtime_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(legacy_path, runtime_path)
+        return runtime_path
+    return runtime_path
+
+
 def run_training(args: argparse.Namespace) -> Dict[str, Any]:
     other_args = build_other_args(args)
     config = ConfigParser(
@@ -305,7 +225,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
         exp_id = int(random.SystemRandom().random() * 100000)
         config["exp_id"] = exp_id
 
-    logger = get_logger(config, name="my_traffic_system.train_flow_model")
+    logger = LOGGER
     if NUMPY_PATCHES:
         logger.info("Applied NumPy compatibility patches: %s", NUMPY_PATCHES)
     if RAY_STUBBED:
@@ -350,16 +270,16 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
         }
 
     executor = load_executor_instance(config, model, data_feature)
-    model_cache_file = f"./libcity/cache/{exp_id}/model_cache/{args.model}_{args.dataset}.m"
+    model_cache_path = build_runtime_model_cache_path(exp_id, args.model, args.dataset)
 
     if args.train:
         logger.info("Training started.")
         executor.train(train_data, valid_data)
         if args.saved_model:
-            executor.save_model(model_cache_file)
-            logger.info("Model saved to %s", model_cache_file)
+            executor.save_model(str(model_cache_path))
+            logger.info("Model saved to %s", model_cache_path)
     else:
-        cache_path = Path(model_cache_file)
+        cache_path = resolve_existing_model_cache(exp_id, args.model, args.dataset)
         if not cache_path.exists():
             raise FileNotFoundError(
                 f"Requested evaluation-only mode, but no cached model was found at {cache_path.resolve()}."
@@ -378,6 +298,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
     logger.info("Evaluation started.")
     try:
         test_result = executor.evaluate(test_data)
+        sync_legacy_directory_to_runtime(exp_id, "evaluate_cache")
         logger.info("Evaluation finished.")
     except Exception as exc:
         logger.warning("Evaluation failed after weights were saved: %s", exc, exc_info=True)
@@ -387,7 +308,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
         "dataset": args.dataset,
         "dry_run": False,
         "test_result": test_result,
-        "model_cache_file": str(Path(model_cache_file).resolve()),
+        "model_cache_file": str(model_cache_path.resolve()),
         "exported_weights_path": exported_weights_path,
         "exported_config_path": exported_config_path,
     }

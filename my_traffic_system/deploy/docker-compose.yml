@@ -1,0 +1,27 @@
+version: "3.9"
+
+services:
+  traffic-api:
+    build:
+      context: ../..
+      dockerfile: my_traffic_system/deploy/Dockerfile.api
+    container_name: traffic-api
+    environment:
+      MY_TRAFFIC_API_HOST: 0.0.0.0
+      MY_TRAFFIC_API_PORT: 8000
+      MY_TRAFFIC_CORS_ORIGINS: http://localhost
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../../my_traffic_system/runtime_cache:/app/my_traffic_system/runtime_cache
+      - ../../my_traffic_system/weights:/app/my_traffic_system/weights
+
+  traffic-frontend:
+    build:
+      context: ../..
+      dockerfile: my_traffic_system/deploy/Dockerfile.frontend
+    container_name: traffic-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - traffic-api

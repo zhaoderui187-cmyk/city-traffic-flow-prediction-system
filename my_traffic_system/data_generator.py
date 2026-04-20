@@ -11,9 +11,9 @@ import pandas as pd
 
 ISO_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
-LIBCITY_POINT_DATASET_REQUIREMENTS = {
+POINT_DATASET_REQUIREMENTS = {
     "config_json": (
-        "LibCity's ConfigParser always loads ./raw_data/<dataset>/config.json, "
+        "The runtime configuration loader always reads ./raw_data/<dataset>/config.json, "
         "so the dataset directory must contain this file."
     ),
     "geo": (
@@ -57,9 +57,9 @@ class NodeProfile:
 
 class TrafficGenerator:
     """
-    Generate a synthetic point-based traffic flow dataset for LibCity.
+    Generate a synthetic point-based traffic flow dataset for this project.
 
-    Key compatibility notes from LibCity source inspection:
+    Key compatibility notes from source inspection:
     1. raw_data/<dataset>/config.json is required.
     2. .geo must provide geo_id/type/coordinates.
     3. .dyna must provide dyna_id/type/time/entity_id/<features>.
@@ -107,9 +107,9 @@ class TrafficGenerator:
         self._validate_parameters()
 
     @staticmethod
-    def describe_libcity_requirements() -> Dict[str, str]:
-        """Return the distilled LibCity atomic-file requirements used here."""
-        return dict(LIBCITY_POINT_DATASET_REQUIREMENTS)
+    def describe_dataset_requirements() -> Dict[str, str]:
+        """Return the distilled atomic-file requirements used here."""
+        return dict(POINT_DATASET_REQUIREMENTS)
 
     def generate(self, force: bool = False) -> Dict[str, Any]:
         """
@@ -141,7 +141,7 @@ class TrafficGenerator:
         }
         return self._generated_cache
 
-    def export_to_libcity_format(
+    def export_dataset_format(
         self,
         dataset_name: str,
         output_root: Optional[str] = None,
@@ -153,7 +153,7 @@ class TrafficGenerator:
         ext_scaler: str = "standard",
     ) -> Dict[str, str]:
         """
-        Export synthetic data as a standard LibCity point-based dataset.
+        Export synthetic data as a standard point-based traffic dataset.
 
         Directory structure:
             raw_data/<dataset_name>/
@@ -491,7 +491,7 @@ class TrafficGenerator:
         time_strings = [self._format_timestamp(ts) for ts in timestamps]
         dyna_id = 0
 
-        # LibCity's point loader expects node-major ordering here.
+        # The point-based loader expects node-major ordering here.
         for node_index, node in enumerate(nodes):
             for time_index, time_string in enumerate(time_strings):
                 rows.append(
@@ -588,5 +588,5 @@ if __name__ == "__main__":
         large_event_density=0.45,
         random_seed=2026,
     )
-    exported = generator.export_to_libcity_format("MY_TRAFFIC_FLOW", overwrite=True)
+    exported = generator.export_dataset_format("MY_TRAFFIC_FLOW", overwrite=True)
     print(json.dumps(exported, indent=2, ensure_ascii=False))

@@ -1,0 +1,9 @@
+指标名称,数值
+平均 masked MAE,22.318
+平均 masked RMSE,34.279
+平均 masked MAPE,16.22%
+平均 R²,0.9515
+平均 EVAR,0.9517
+末步 masked MAE,25.874
+末步 masked RMSE,39.243
+末步 R²,0.9369
