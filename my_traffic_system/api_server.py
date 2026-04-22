@@ -46,9 +46,11 @@ DEFAULT_QWEN_MODEL = "qwen-plus"
 DEFAULT_QWEN_API_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
 LOCAL_SETTINGS_PATH = REPO_ROOT / "my_traffic_system" / "local_settings.json"
 RESERVED_CONFIG_KEYS = {"task", "model", "dataset", "saved_model", "train", "exp_id"}
+VALID_COMMAND_LEVELS = {"green", "yellow", "orange", "red"}
 ENGINE_MANAGER = PersistentEngineManager()
-MODEL_METRICS_CACHE: Dict[str, Dict[str, Any]] = {}
+MODEL_METRICS_CACHE: Dict[str, Optional[Dict[str, Any]]] = {}
 LOCAL_SETTINGS_CACHE: Optional[Dict[str, Any]] = None
+LOCAL_SETTINGS_MTIME: Optional[float] = None
 
 
 def _persist_prediction_nonblocking(request: PredictRequest, response: Dict[str, Any]) -> None:
@@ -76,12 +78,20 @@ def _persist_decision_nonblocking(request: LLMDecisionRequest, response: Dict[st
 
 
 def _load_local_settings() -> Dict[str, Any]:
-    global LOCAL_SETTINGS_CACHE
-    if LOCAL_SETTINGS_CACHE is not None:
-        return LOCAL_SETTINGS_CACHE
+    global LOCAL_SETTINGS_CACHE, LOCAL_SETTINGS_MTIME
 
     if not LOCAL_SETTINGS_PATH.exists():
         LOCAL_SETTINGS_CACHE = {}
+        LOCAL_SETTINGS_MTIME = None
+        return LOCAL_SETTINGS_CACHE
+
+    current_mtime: Optional[float]
+    try:
+        current_mtime = LOCAL_SETTINGS_PATH.stat().st_mtime
+    except OSError:
+        current_mtime = None
+
+    if LOCAL_SETTINGS_CACHE is not None and LOCAL_SETTINGS_MTIME == current_mtime:
         return LOCAL_SETTINGS_CACHE
 
     try:
@@ -90,14 +100,17 @@ def _load_local_settings() -> Dict[str, Any]:
     except (OSError, json.JSONDecodeError):
         LOGGER.warning("Failed to read local settings from %s, falling back to env/defaults.", LOCAL_SETTINGS_PATH)
         LOCAL_SETTINGS_CACHE = {}
+        LOCAL_SETTINGS_MTIME = current_mtime
         return LOCAL_SETTINGS_CACHE
 
     if not isinstance(loaded, dict):
         LOGGER.warning("Local settings file %s is not a JSON object, ignoring it.", LOCAL_SETTINGS_PATH)
         LOCAL_SETTINGS_CACHE = {}
+        LOCAL_SETTINGS_MTIME = current_mtime
         return LOCAL_SETTINGS_CACHE
 
     LOCAL_SETTINGS_CACHE = loaded
+    LOCAL_SETTINGS_MTIME = current_mtime
     return LOCAL_SETTINGS_CACHE
 
 
@@ -112,6 +125,22 @@ def _get_setting(name: str, default: str = "") -> str:
     if local_value is not None and str(local_value).strip():
         return str(local_value).strip()
     return default
+
+
+def _reset_local_settings_cache() -> None:
+    global LOCAL_SETTINGS_CACHE, LOCAL_SETTINGS_MTIME
+    LOCAL_SETTINGS_CACHE = None
+    LOCAL_SETTINGS_MTIME = None
+
+
+def _get_int_setting(name: str, default: int, *, minimum: int = 1) -> int:
+    raw_value = _get_setting(name, str(default)).strip()
+    try:
+        parsed = int(raw_value)
+    except ValueError:
+        LOGGER.warning("Invalid integer setting %s=%r. Falling back to %s.", name, raw_value, default)
+        parsed = default
+    return max(minimum, parsed)
 
 
 def _parse_cors_origins() -> List[str]:
@@ -286,7 +315,7 @@ def _build_model_metrics_summary(rows: List[Dict[str, str]], source_csv: Path) -
             "r2": _safe_metric_float(last_row.get("R2")),
             "evar": _safe_metric_float(last_row.get("EVAR")),
         },
-        "note": "展示的是测试集评估结果；由于原始 MAPE 可能出现除零问题，前端默认展示 masked 指标。",
+        "note": "Metrics are aggregated from the test split. The frontend prefers masked metrics because raw MAPE can be unstable around zero.",
     }
     return summary
 
@@ -483,25 +512,24 @@ def _build_traffic_commander_prompt(
     horizon_steps: int,
 ) -> Dict[str, str]:
     system_prompt = (
-        "你是一名城市交通指挥官。"
-        "你的职责是在短时交通拥堵预警场景下，基于当前拥堵指标，输出可执行、谨慎、结构化的交通疏导方案。"
-        "请优先考虑信号配时优化、潮汐车道、分流诱导、重点路口警力调度、施工绕行提醒和公交优先。"
-        "你必须严格输出 JSON，不要输出 Markdown，不要输出解释性前缀。"
-        "JSON 结构必须包含以下字段："
-        "command_level, strategy_summary, action_plan, public_guidance, risk_controls, optimized_adjustments。"
-        f"其中 optimized_adjustments 必须是长度为 {horizon_steps} 的数组，"
-        "每个值是 0.70 到 1.00 之间的浮点数，表示对预测交通流曲线的压降系数。"
+        "You are a city traffic commander. "
+        "Given short-term congestion indicators, produce a cautious and actionable traffic response plan. "
+        "Prioritize signal timing changes, tidal lanes, route diversion, key intersection staffing, construction rerouting, and transit priority. "
+        "Return strict JSON only, with no Markdown and no explanatory prefix. "
+        "The JSON object must contain command_level, strategy_summary, action_plan, public_guidance, risk_controls, and optimized_adjustments. "
+        f"optimized_adjustments must be an array of length {horizon_steps}, "
+        "with each value between 0.70 and 1.00 representing a reduction factor for the predicted traffic curve."
     )
     user_prompt = (
-        "当前拥堵指标 JSON 如下：\n"
+        "Current congestion metrics JSON:\n"
         f"{json.dumps(congestion_metrics, ensure_ascii=False, indent=2)}\n\n"
-        "请根据以上指标生成交通疏导策略，并给出适用于未来预测曲线的 optimized_adjustments。"
-        "输出要求：\n"
-        "1. command_level 使用 green/yellow/orange/red 四级。\n"
-        "2. strategy_summary 用 3 到 5 句概括总体策略。\n"
-        "3. action_plan、public_guidance、risk_controls 都输出字符串数组。\n"
-        "4. optimized_adjustments 必须只包含数字。\n"
-        "5. 不要输出任何额外字段说明。"
+        "Generate a traffic control strategy and provide optimized_adjustments for the forecast horizon.\n"
+        "Requirements:\n"
+        "1. command_level must be one of green/yellow/orange/red.\n"
+        "2. strategy_summary should use 3 to 5 sentences.\n"
+        "3. action_plan, public_guidance, and risk_controls must be arrays of strings.\n"
+        "4. optimized_adjustments must contain numbers only.\n"
+        "5. Do not include extra explanatory fields."
     )
     return {
         "system_prompt": system_prompt,
@@ -568,41 +596,41 @@ def _mock_traffic_commander_decision(
     command_level = _command_level_from_score(score)
     hotspots = congestion_metrics.get("hotspots") or congestion_metrics.get("hotspot_regions") or []
     if isinstance(hotspots, list):
-        hotspot_text = "、".join(map(str, hotspots[:3])) if hotspots else "核心拥堵走廊"
+        hotspot_text = ", ".join(map(str, hotspots[:3])) if hotspots else "the core congestion corridor"
     else:
         hotspot_text = str(hotspots)
 
-    peak_period = str(congestion_metrics.get("peak_period", "当前时段"))
+    peak_period = str(congestion_metrics.get("peak_period", "the current period"))
     incident_count = int(_safe_float(congestion_metrics.get("incident_count"), 0))
     avg_speed_kmh = round(_safe_float(congestion_metrics.get("avg_speed_kmh"), 35.0), 1)
     adjustments = _build_adjustments(score, horizon_steps)
 
     strategy_summary = (
-        f"{peak_period}整体拥堵评分为 {score:.1f}，建议启动 {command_level} 级交通联动响应。"
-        f"重点关注 {hotspot_text}，当前平均车速约 {avg_speed_kmh} km/h。"
-        "策略上优先通过信号配时压峰、路口渠化诱导和分流提示削减关键走廊流量。"
-        "对事故或突发点位，优先保障主干道通行连续性，并同步释放绕行信息。"
+        f"During {peak_period}, the overall congestion score is {score:.1f}, so a {command_level} response level is recommended. "
+        f"Focus on {hotspot_text}, where the current average speed is about {avg_speed_kmh} km/h. "
+        "Use signal timing optimization, lane channelization, and route diversion to shave peak demand from the most stressed corridors. "
+        "If incidents appear, keep trunk roads continuously moving and release rerouting guidance at the same time."
     )
 
     action_plan = [
-        f"对 {hotspot_text} 周边主干路启用自适应信号配时，将主方向绿信比提升 8% 到 15%。",
-        "对相邻支路入口实施短时匝道或路口放行控制，抑制拥堵回溢。",
-        "在导航屏、诱导屏和前端大屏同步发布分流建议，优先引导至次干路与平行通道。",
+        f"Enable adaptive signal timing around {hotspot_text} and raise the green ratio for the dominant direction by 8% to 15%.",
+        "Apply short-term metering or staged release at feeder approaches to prevent spillback.",
+        "Publish diversion guidance on navigation boards, roadside screens, and the dashboard so traffic shifts toward parallel routes.",
     ]
     if incident_count > 0:
-        action_plan.append(f"针对 {incident_count} 个事故/异常点位，增派交警或路面巡查力量快速处置。")
+        action_plan.append(f"Dispatch field staff to {incident_count} incident or abnormal locations for rapid clearance and manual control.")
     else:
-        action_plan.append("对高饱和交叉口增加路口疏导岗，重点维持左转与直行冲突相位秩序。")
+        action_plan.append("Add temporary intersection guidance at oversaturated junctions and keep left-turn and through phases orderly.")
 
     public_guidance = [
-        "建议社会车辆避开核心拥堵走廊，优先选择平行支路或错峰出行。",
-        "对公交走廊保持通行优先，减少干扰停车和临时占道。",
-        "如遇路口排队外溢，请前端界面提示用户提前 1 到 2 个路口绕行。",
+        "Advise social vehicles to avoid the core corridor and use parallel routes or off-peak departures where possible.",
+        "Preserve transit priority and reduce illegal stopping or temporary lane occupation.",
+        "When queues spill beyond an intersection, surface an earlier reroute recommendation one or two junctions ahead.",
     ]
     risk_controls = [
-        "避免过度压缩支路放行时间，防止次级路网出现新堵点。",
-        "对学校、医院、商圈周边路段保留最低通行保障，避免策略副作用扩大。",
-        "每 5 到 10 分钟复盘一次指标变化，若车速未恢复则继续下调压降系数。",
+        "Do not over-compress side-road release time, or secondary streets may form new bottlenecks.",
+        "Keep a minimum mobility guarantee for schools, hospitals, and commercial areas near the response zone.",
+        "Review key indicators every 5 to 10 minutes and continue lowering adjustment factors if speeds do not recover.",
     ]
 
     return {
@@ -698,37 +726,43 @@ def _normalize_llm_decision_payload(payload: Any, horizon_steps: int) -> Dict[st
             detail="LLM response content must be a JSON object.",
         )
 
-    strategy_summary = str(
-        payload.get("strategy_summary")
-        or "建议采用分时分区疏导策略，优先保障主干走廊通行连续性，并同步发布分流提示。"
-    ).strip()
-    command_level = str(payload.get("command_level") or "yellow").strip().lower()
     score = payload.get("score")
     try:
-        normalized_score = round(float(score), 2) if score is not None else None
+        normalized_score = float(score) if score is not None else None
+        if normalized_score is not None and not np.isfinite(normalized_score):
+            normalized_score = None
     except (TypeError, ValueError):
         normalized_score = None
 
+    command_level = str(payload.get("command_level") or "").strip().lower()
+    if command_level not in VALID_COMMAND_LEVELS:
+        command_level = _command_level_from_score(normalized_score) if normalized_score is not None else "yellow"
+
+    strategy_summary = str(
+        payload.get("strategy_summary")
+        or "Adopt phased and zone-based control, keep the main corridor moving, and publish diversion guidance at the same time."
+    ).strip()
+
     return {
-        "command_level": command_level or "yellow",
+        "command_level": command_level,
         "strategy_summary": strategy_summary,
         "action_plan": _normalize_string_list(
             payload.get("action_plan"),
-            ["优化主干道信号配时，并对核心走廊实施动态分流。"],
+            ["Optimize trunk-road signal timing and apply dynamic diversion on the busiest corridor."],
         ),
         "public_guidance": _normalize_string_list(
             payload.get("public_guidance"),
-            ["建议社会车辆避开拥堵走廊，并优先选择平行支路或错峰出行。"],
+            ["Advise social vehicles to avoid the congested corridor and use parallel routes or off-peak departures."],
         ),
         "risk_controls": _normalize_string_list(
             payload.get("risk_controls"),
-            ["每 5 到 10 分钟复核一次拥堵指标，防止次级路网形成新的堵点。"],
+            ["Recheck congestion indicators every 5 to 10 minutes to avoid pushing new bottlenecks into the secondary network."],
         ),
         "optimized_adjustments": _normalize_adjustments(
             payload.get("optimized_adjustments"),
             horizon_steps,
         ),
-        "score": normalized_score,
+        "score": round(normalized_score, 2) if normalized_score is not None else None,
     }
 
 
@@ -856,12 +890,12 @@ def _call_llm_api(
     deepseek_api_key = _get_setting("DEEPSEEK_API_KEY", "").strip()
     deepseek_model = _get_setting("DEEPSEEK_MODEL", DEFAULT_DEEPSEEK_MODEL).strip() or DEFAULT_DEEPSEEK_MODEL
     deepseek_api_url = _get_setting("DEEPSEEK_API_URL", DEFAULT_DEEPSEEK_API_URL).strip() or DEFAULT_DEEPSEEK_API_URL
-    deepseek_timeout = max(5, int(_get_setting("DEEPSEEK_TIMEOUT_SECONDS", "30")))
+    deepseek_timeout = _get_int_setting("DEEPSEEK_TIMEOUT_SECONDS", 30, minimum=5)
 
     qwen_api_key = _get_setting("QWEN_API_KEY", "").strip()
     qwen_model = _get_setting("QWEN_MODEL", DEFAULT_QWEN_MODEL).strip() or DEFAULT_QWEN_MODEL
     qwen_api_url = _get_setting("QWEN_API_URL", DEFAULT_QWEN_API_URL).strip() or DEFAULT_QWEN_API_URL
-    qwen_timeout = max(5, int(_get_setting("QWEN_TIMEOUT_SECONDS", "30")))
+    qwen_timeout = _get_int_setting("QWEN_TIMEOUT_SECONDS", 30, minimum=5)
 
     preferred_provider = _get_setting("LLM_PROVIDER", "deepseek").strip().lower()
 
@@ -943,11 +977,11 @@ def _call_llm_api(
 
 def _build_strategy_text(decision: Dict[str, Any]) -> str:
     lines = [
-        f"【响应级别】{decision['command_level']}",
-        f"【总体策略】{decision['strategy_summary']}",
-        "【调度动作】" + "；".join(decision.get("action_plan", [])),
-        "【公众诱导】" + "；".join(decision.get("public_guidance", [])),
-        "【风险控制】" + "；".join(decision.get("risk_controls", [])),
+        f"[Response Level] {decision['command_level']}",
+        f"[Strategy] {decision['strategy_summary']}",
+        "[Action Plan] " + "; ".join(decision.get("action_plan", [])),
+        "[Public Guidance] " + "; ".join(decision.get("public_guidance", [])),
+        "[Risk Controls] " + "; ".join(decision.get("risk_controls", [])),
     ]
     return "\n".join(lines)
 

@@ -12,8 +12,11 @@
 /libcity/data/dataset/*/__pycache__
 /my_traffic_system/local_settings.json
 /my_traffic_system/logs/*
+/my_traffic_system/runtime_cache/*
+!/my_traffic_system/runtime_cache/.gitkeep
 /my_traffic_system/__pycache__/
 /my_traffic_system/frontend/node_modules/
 /my_traffic_system/frontend/dist/
 /my_traffic_system/frontend/.vite/
+/gcm-diagnose.log
 *.pyc

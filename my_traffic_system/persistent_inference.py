@@ -130,16 +130,15 @@ class PersistentInferenceEngine:
         if not cache_file.exists():
             raise FileNotFoundError(f"Dataset cache file was not generated: {cache_file}")
 
-        cached = np.load(cache_file)
-        self.x_train = cached["x_train"].astype(np.float32)
-        self.y_train = cached["y_train"].astype(np.float32)
-        self.x_test = cached["x_test"].astype(np.float32)
-        self.y_test = cached["y_test"].astype(np.float32)
+        with np.load(cache_file) as cached:
+            self.x_test = cached["x_test"].astype(np.float32)
+            self.y_test = cached["y_test"].astype(np.float32)
 
         total_samples = max(0, len(self.time_slots) - self.input_window - self.output_window + 1)
         self.test_start_index = max(0, total_samples - len(self.x_test))
 
-        self.adj_mx = np.asarray(self.data_feature.get("adj_mx"), dtype=np.float32)
+        adj_mx = self.data_feature.get("adj_mx")
+        self.adj_mx = np.asarray(adj_mx if adj_mx is not None else [], dtype=np.float32)
         self.node_sensitivity = self._build_node_sensitivity(self.adj_mx)
         self.grid_cols = int(math.ceil(math.sqrt(max(self.num_nodes, 1))))
 
@@ -246,11 +245,11 @@ class PersistentInferenceEngine:
 
         peak_period = str(traffic_context.get("peak_period", "")).lower()
         peak_bias = 0.0
-        if "morning" in peak_period or "早" in peak_period:
+        if any(token in peak_period for token in ("morning", "am", "early", "early_peak")):
             peak_bias = 0.08
-        elif "evening" in peak_period or "晚" in peak_period:
+        elif any(token in peak_period for token in ("evening", "pm", "rush", "evening_peak")):
             peak_bias = 0.10
-        elif "night" in peak_period or "夜" in peak_period:
+        elif any(token in peak_period for token in ("night", "overnight", "late_night")):
             peak_bias = -0.06
 
         pressure_score = _clip01(
@@ -515,7 +514,7 @@ class PersistentEngineManager:
         engine_key = PersistentEngineKey(
             model_name=model_name,
             dataset_name=dataset_name,
-            weights_path=str(weights_path),
+            weights_path=str(weights_path.resolve()),
             config_signature=_json_signature(merged_overrides),
         )
 

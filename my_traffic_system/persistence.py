@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 from uuid import uuid4
@@ -11,6 +12,9 @@ from my_traffic_system.engine import REPO_ROOT
 
 DB_ROOT = REPO_ROOT / "my_traffic_system" / "runtime_cache"
 DB_PATH = DB_ROOT / "traffic_system.db"
+SQLITE_TIMEOUT_SECONDS = 30.0
+_DATABASE_LOCK = threading.Lock()
+_DATABASE_READY = False
 
 
 SCHEMA_SQL = """
@@ -57,11 +61,33 @@ CREATE INDEX IF NOT EXISTS idx_service_log_event_time
 """
 
 
+def _configure_connection(connection: sqlite3.Connection) -> sqlite3.Connection:
+    connection.row_factory = sqlite3.Row
+    connection.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT_SECONDS * 1000)}")
+    connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("PRAGMA synchronous = NORMAL")
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def _connect_database() -> sqlite3.Connection:
+    connection = sqlite3.connect(DB_PATH, timeout=SQLITE_TIMEOUT_SECONDS)
+    return _configure_connection(connection)
+
+
 def _ensure_database() -> None:
-    DB_ROOT.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as connection:
-        connection.executescript(SCHEMA_SQL)
-        connection.commit()
+    global _DATABASE_READY
+    if _DATABASE_READY:
+        return
+
+    with _DATABASE_LOCK:
+        if _DATABASE_READY:
+            return
+        DB_ROOT.mkdir(parents=True, exist_ok=True)
+        with _connect_database() as connection:
+            connection.executescript(SCHEMA_SQL)
+            connection.commit()
+        _DATABASE_READY = True
 
 
 def _json_dumps(payload: Dict[str, Any]) -> str:
@@ -70,9 +96,7 @@ def _json_dumps(payload: Dict[str, Any]) -> str:
 
 def _get_connection() -> sqlite3.Connection:
     _ensure_database()
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
-    return connection
+    return _connect_database()
 
 
 def record_prediction(request_payload: Dict[str, Any], response_payload: Dict[str, Any]) -> str:

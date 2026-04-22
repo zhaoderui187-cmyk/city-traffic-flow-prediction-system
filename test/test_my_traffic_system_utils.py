@@ -1,9 +1,18 @@
 from __future__ import annotations
 
+import json
+import time
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from my_traffic_system.api_server import _build_model_metrics_summary
+from my_traffic_system.api_server import (
+    _build_model_metrics_summary,
+    _get_setting,
+    _normalize_llm_decision_payload,
+    _reset_local_settings_cache,
+)
 from my_traffic_system.persistence import DB_PATH, SCHEMA_SQL
 from my_traffic_system.persistent_inference import _normalize_large_event_density, _safe_float, _safe_int
 
@@ -31,12 +40,40 @@ class TrafficSystemUtilsTest(unittest.TestCase):
         self.assertAlmostEqual(summary["averages"]["masked_mae"], 21.0)
         self.assertAlmostEqual(summary["averages"]["masked_rmse"], 32.0)
         self.assertAlmostEqual(summary["last_horizon"]["r2"], 0.93)
+        self.assertIn("masked metrics", summary["note"])
 
     def test_schema_contains_required_tables(self) -> None:
         self.assertIn("prediction_record", SCHEMA_SQL)
         self.assertIn("decision_record", SCHEMA_SQL)
         self.assertIn("service_log", SCHEMA_SQL)
         self.assertTrue(str(DB_PATH).endswith("traffic_system.db"))
+
+    def test_normalize_llm_decision_payload_recovers_command_level(self) -> None:
+        decision = _normalize_llm_decision_payload(
+            {
+                "command_level": "critical",
+                "score": 82.0,
+                "optimized_adjustments": [0.9, 0.86],
+            },
+            horizon_steps=2,
+        )
+        self.assertEqual(decision["command_level"], "red")
+        self.assertEqual(decision["optimized_adjustments"], [0.9, 0.86])
+        self.assertTrue(decision["strategy_summary"])
+
+    def test_get_setting_reloads_local_settings_after_file_change(self) -> None:
+        with TemporaryDirectory() as tmpdir:
+            settings_path = Path(tmpdir) / "local_settings.json"
+            settings_path.write_text(json.dumps({"CUSTOM_TEST_SETTING": "alpha"}), encoding="utf-8")
+
+            with patch("my_traffic_system.api_server.LOCAL_SETTINGS_PATH", settings_path):
+                _reset_local_settings_cache()
+                self.assertEqual(_get_setting("CUSTOM_TEST_SETTING", "fallback"), "alpha")
+
+                time.sleep(1.1)
+                settings_path.write_text(json.dumps({"CUSTOM_TEST_SETTING": "beta"}), encoding="utf-8")
+                self.assertEqual(_get_setting("CUSTOM_TEST_SETTING", "fallback"), "beta")
+                _reset_local_settings_cache()
 
 
 if __name__ == "__main__":
