@@ -175,11 +175,3 @@ export interface RechartsLineDefinition {
   strokeWidth: number;
   dot?: boolean;
 }
-
-export interface PredictionDecisionBundle {
-  predictResponse: TrafficPredictResponse;
-  llmDecisionResponse?: LLMDecisionResponse;
-  nodeSeries: number[];
-  optimizedSeries?: number[];
-  chartData: TrafficChartPoint[];
-}

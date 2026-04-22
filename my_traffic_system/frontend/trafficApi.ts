@@ -1,13 +1,6 @@
-import {
-  buildTrafficChartData,
-  extractNodeOptimizedSeries,
-  extractNodePredictionSeries,
-} from "./chartAdapters";
 import type {
-  ChartBuildOptions,
   LLMDecisionRequest,
   LLMDecisionResponse,
-  PredictionDecisionBundle,
   TrafficPredictRequest,
   TrafficPredictResponse,
 } from "./types";
@@ -87,48 +80,4 @@ export async function requestLlmDecision(
   options: TrafficApiClientOptions = {},
 ): Promise<LLMDecisionResponse> {
   return postJson<LLMDecisionResponse>("/api/llm_decision", payload, options);
-}
-
-export async function requestPredictionAndDecision(
-  predictPayload: TrafficPredictRequest,
-  congestionMetrics: LLMDecisionRequest["congestion_metrics"],
-  options: TrafficApiClientOptions & ChartBuildOptions = {},
-): Promise<PredictionDecisionBundle> {
-  const predictResponse = await requestPrediction(predictPayload, options);
-  const nodeSeries = extractNodePredictionSeries(predictResponse, options);
-  const enrichedCongestionMetrics: Record<string, import("./types").JsonValue> = {
-    ...(congestionMetrics as Record<string, import("./types").JsonValue>),
-    hotspots:
-      predictResponse.hotspot_labels && predictResponse.hotspot_labels.length > 0
-        ? predictResponse.hotspot_labels
-        : ((congestionMetrics as Record<string, import("./types").JsonValue>)?.hotspots ?? []),
-    dataset_name: predictResponse.dataset_name,
-    model_name: predictResponse.model_name,
-  };
-  if (predictResponse.kpi_snapshot?.veh_per_hour !== undefined) {
-    enrichedCongestionMetrics.predicted_veh_per_hour = predictResponse.kpi_snapshot.veh_per_hour;
-  }
-  if (predictResponse.kpi_snapshot?.actual_veh_per_hour !== undefined) {
-    enrichedCongestionMetrics.actual_veh_per_hour = predictResponse.kpi_snapshot.actual_veh_per_hour;
-  }
-  if (predictResponse.kpi_snapshot?.pressure_score !== undefined) {
-    enrichedCongestionMetrics.pressure_score = predictResponse.kpi_snapshot.pressure_score;
-  }
-
-  const llmPayload: LLMDecisionRequest = {
-    congestion_metrics: enrichedCongestionMetrics,
-    predicted_series: nodeSeries,
-    horizon_steps: nodeSeries.length,
-  };
-  const llmDecisionResponse = await requestLlmDecision(llmPayload, options);
-  const optimizedSeries = extractNodeOptimizedSeries(llmDecisionResponse, options);
-  const chartData = buildTrafficChartData(predictResponse, llmDecisionResponse, options);
-
-  return {
-    predictResponse,
-    llmDecisionResponse,
-    nodeSeries,
-    optimizedSeries,
-    chartData,
-  };
 }

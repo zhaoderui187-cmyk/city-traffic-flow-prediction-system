@@ -4,7 +4,6 @@ export * from "./chartAdapters";
 export * from "./ControlPanel";
 export * from "./KPIBoard";
 export * from "./ModelMetricsPanel";
-export * from "./SpatialAttentionHeatmap";
 export * from "./TrafficDashboard";
 export * from "./TrafficForecastChart";
 export * from "./types";

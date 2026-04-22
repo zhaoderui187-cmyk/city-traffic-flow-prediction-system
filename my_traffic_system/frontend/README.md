@@ -1,41 +1,53 @@
-# Frontend Adapter Layer
+# Frontend
 
-This folder contains a standalone frontend integration layer for the FastAPI
-service in `my_traffic_system/api_server.py`.
+这个目录包含系统前端页面、图表组件和接口适配层，服务对象是 `my_traffic_system/api_server.py` 暴露出的 FastAPI 接口。
 
-## Files
+当前前端目标不是做通用组件库，而是稳定承载答辩和演示主链路：
 
-- `types.ts`: request/response types and Recharts point schema
-- `trafficApi.ts`: fetch wrappers for `/api/predict` and `/api/llm_decision`
-- `chartAdapters.ts`: backend response normalization and chart data builders
-- `TrafficForecastChart.tsx`: example Recharts line chart component
-- `index.ts`: barrel exports
+- 展示系统标题和主线配置
+- 调整少量场景参数
+- 查看 KPI 与模型评估指标
+- 对比历史观测、基准预测和优化后曲线
+- 手动触发 AI 建议
 
-## Suggested usage flow
+## 关键文件
 
-1. Call `requestPrediction(...)`
-2. Extract the selected node series from the prediction response
-3. Call `requestLlmDecision(...)` or `requestPredictionAndDecision(...)`
-4. Build Recharts data via `buildTrafficChartData(...)`
-5. Render `TrafficForecastChart`
+- `App.tsx`
+  页面壳层和头部信息
+- `TrafficDashboard.tsx`
+  主页面容器，协调预测请求和建议请求
+- `ControlPanel.tsx`
+  场景参数输入
+- `KPIBoard.tsx`
+  当前场景下的业务指标卡片
+- `ModelMetricsPanel.tsx`
+  测试集评估指标面板
+- `TrafficForecastChart.tsx`
+  预测主图
+- `trafficApi.ts`
+  `/api/predict` 和 `/api/llm_decision` 的请求封装
+- `chartAdapters.ts`
+  后端响应到图表数据的转换
+- `types.ts`
+  前后端共享的类型定义
 
-## Expected chart fields
+## 开发命令
 
-Each chart row uses this shape:
-
-```ts
-{
-  index: number;
-  timestamp: string;
-  timeLabel: string;
-  prediction: number;
-  originalPrediction: number;
-  aiOptimizedPrediction?: number;
-  adjustment?: number;
-}
+```bash
+npm install
+npm run dev
 ```
 
-The green line should read `aiOptimizedPrediction`.
+构建：
 
-If the backend only returns `optimized_adjustments`, the frontend can also
-rebuild the green line locally with `applyAdjustmentsToSeries(...)`.
+```bash
+npm run build
+```
+
+## 页面数据流
+
+1. 通过 `requestPrediction(...)` 请求后端预测结果
+2. 使用 `chartAdapters.ts` 提取当前节点序列
+3. 用户手动点击后调用 `requestLlmDecision(...)`
+4. 根据 `optimized_adjustments` 或 `optimized_curve` 构建绿色优化曲线
+5. 页面更新 KPI、模型指标和图表

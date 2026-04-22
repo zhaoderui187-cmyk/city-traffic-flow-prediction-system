@@ -1,51 +1,54 @@
-# My Traffic System
+# Traffic Flow Forecasting System
 
-This directory contains the custom application layer built on top of LibCity.
-The current production path is intentionally narrow:
+`my_traffic_system/` 是当前仓库真正的项目主线，负责把底层 `LibCity` 能力封装成一套可演示、可部署、可继续开发的城市交通流量预测系统。
 
-- Task: traffic flow prediction
-- Model: `AGCRN`
-- Dataset: `PEMSD4`
-- Backend: FastAPI inference and LLM-assisted decision service
-- Frontend: Vite + React + TypeScript dashboard
+当前固定主线如下：
 
-The code here is optimized for a runnable demo system rather than a generic
-research launcher. Legacy compatibility remains in place where needed, but the
-mainline workflow is `AGCRN + PEMSD4`.
+- 任务：交通流量预测
+- 模型：`AGCRN`
+- 数据集：`PEMSD4`
+- 后端：FastAPI
+- 前端：Vite + React + TypeScript
+- 可选增强：LLM 辅助建议模块
 
-## Key Components
+系统设计上刻意保持主线收敛，避免为了“通用研究框架”牺牲演示稳定性。训练、推理、接口和页面都围绕 `AGCRN + PEMSD4` 这一条交付路径组织。
+
+## 目录说明
 
 - `api_server.py`
-  FastAPI entrypoint. Exposes `/api/predict` and `/api/llm_decision`.
+  FastAPI 服务入口，提供 `/api/predict` 和 `/api/llm_decision`
 - `persistent_inference.py`
-  Long-lived inference engine for the default `AGCRN + PEMSD4` path.
+  常驻推理引擎，负责模型复用、场景扰动和结果缓存
 - `persistence.py`
-  SQLite-based persistence for prediction records, decision records, and
-  service logs.
+  SQLite 持久化，记录预测、决策和服务日志
 - `data_generator.py`
-  Synthetic point-traffic dataset generator for runtime demo scenarios.
+  补充演示用的模拟交通数据生成器
 - `engine/`
-  Thin adapters around LibCity config, dataset, model, and executor loading.
+  对 LibCity 的训练、数据、模型和执行器做项目化适配
 - `frontend/`
-  Dashboard UI for KPI cards, forecast curves, and spatial heatmaps.
+  项目前端页面和接口适配层
 - `weights/`
-  Default exported weights and config snapshot used by the service.
+  默认稳定权重和配置快照
+- `deploy/`
+  Docker 与 nginx 部署文件
+- `runtime_cache/`
+  运行缓存目录，本地保留，不提交产物
 
-## Quick Start
+## 快速启动
 
-Install Python dependencies from the repository root:
+先在仓库根目录安装 Python 依赖：
 
 ```bash
 pip install -r requirements.txt
 ```
 
-Start the backend:
+启动后端：
 
 ```bash
 uvicorn my_traffic_system.api_server:app --host 0.0.0.0 --port 8000
 ```
 
-Start the frontend:
+启动前端：
 
 ```bash
 cd my_traffic_system/frontend
@@ -53,31 +56,35 @@ npm install
 npm run dev
 ```
 
-Backend docs are available at:
+后端文档：
 
 - `http://127.0.0.1:8000/docs`
 
-## Training
+Windows 本地可直接一键启动：
 
-Train and export the default weight file:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\my_traffic_system\start_system.ps1
+```
+
+## 训练与评估
+
+训练并导出默认稳定权重：
 
 ```bash
 python my_traffic_system/train_flow_model.py --gpu true --gpu_id 0 --max_epoch 30 --dataset PEMSD4 --model AGCRN --export_weights_path my_traffic_system/weights/agcrn_pemsd4_latest.m
 ```
 
-Evaluate an existing cached experiment and refresh the exported weight file:
+基于已有实验缓存刷新导出权重：
 
 ```bash
 python my_traffic_system/train_flow_model.py --train false --gpu true --gpu_id 0 --exp_id 20260321 --dataset PEMSD4 --model AGCRN --export_weights_path my_traffic_system/weights/agcrn_pemsd4_latest.m
 ```
 
-## API Summary
+## 接口说明
 
 ### `POST /api/predict`
 
-Used for online traffic inference.
-
-Main response fields:
+用于在线交通流量推理。主要返回字段包括：
 
 - `predictions`
 - `actual_series`
@@ -88,29 +95,29 @@ Main response fields:
 
 ### `POST /api/llm_decision`
 
-Converts congestion indicators into a structured response plan and returns:
+基于当前拥堵指标和预测结果生成辅助建议。主要返回字段包括：
 
 - `strategy_text`
 - `structured_strategy`
 - `optimized_adjustments`
 - `optimized_curve`
 
-If no external LLM key is configured, the backend falls back to a local mock
-decision policy.
+如果没有可用的外部 LLM 配置，后端会自动回退到本地 mock 决策逻辑，保证演示主链路不被阻断。
 
-## Local Settings
+## 本地配置
 
-Optional local secrets and provider settings can be stored in:
+本地配置示例文件：
+
+- `my_traffic_system/local_settings.example.json`
+
+实际演示机可以保留本地文件：
 
 - `my_traffic_system/local_settings.json`
 
-Use `local_settings.example.json` as the template. The local settings file is
-ignored by Git.
+这个文件只作为本地配置使用，不应纳入版本控制。项目会优先读取环境变量，其次读取本地配置文件。
 
-## Runtime Files
+## 说明
 
-Runtime cache and SQLite data live under:
-
-- `my_traffic_system/runtime_cache/`
-
-These files are local runtime artifacts and should not be committed.
+- 本目录已经移除论文正文、论文清单、文档修订脚本和配图产物。
+- 当前仓库保留的是项目代码，而不是论文加工过程。
+- AI 建议是增强功能，不改变“交通流量预测”作为项目核心任务的定位。
