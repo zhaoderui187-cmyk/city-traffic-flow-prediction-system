@@ -6,6 +6,8 @@ export interface ModelMetricsPanelProps {
   metrics?: ModelMetricsSummary | null;
 }
 
+const METRICS_NOTE = "说明：结果按测试集聚合，已降低零值附近 MAPE 波动的影响。";
+
 function formatMetric(value: number | null | undefined, digits = 3): string {
   if (!Number.isFinite(value)) {
     return "--";
@@ -42,13 +44,15 @@ export function ModelMetricsPanel({
     return null;
   }
 
+  const metricsNote = metrics.note?.trim() ? METRICS_NOTE : "";
+
   return (
     <section className="rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm">
       <div className="mb-3">
         <div className="text-xs uppercase tracking-[0.24em] text-violet-600">模型评估指标</div>
         <h2 className="mt-1 text-lg font-semibold text-slate-900">测试集评估结果</h2>
         <p className="mt-1 text-sm text-slate-500">
-          展示当前部署模型在测试集上的真实评估结果，默认采用 masked 指标避免零值导致的 MAPE 异常。
+          展示当前部署模型在测试集上的真实评估结果，默认采用掩码指标避免零值导致的 MAPE 异常。
         </p>
       </div>
 
@@ -75,8 +79,8 @@ export function ModelMetricsPanel({
         </span>
       </div>
 
-      {metrics.note ? (
-        <div className="mt-3 text-xs leading-6 text-slate-500">{metrics.note}</div>
+      {metricsNote ? (
+        <div className="mt-3 text-xs leading-6 text-slate-500">{metricsNote}</div>
       ) : null}
     </section>
   );

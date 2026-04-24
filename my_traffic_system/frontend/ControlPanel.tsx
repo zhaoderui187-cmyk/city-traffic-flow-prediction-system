@@ -21,7 +21,7 @@ export function updateHotspotsForPeak(peakPeriod: string): string[] {
     return ["通勤走廊", "北高架", "轨道枢纽"];
   }
   if (peakPeriod === "evening_peak") {
-    return ["CBD 核心区", "滨江隧道", "商业环线"];
+    return ["商务核心区", "滨江隧道", "商业环线"];
   }
   if (peakPeriod === "night_window") {
     return ["机场联络线", "物流环线", "客运枢纽"];

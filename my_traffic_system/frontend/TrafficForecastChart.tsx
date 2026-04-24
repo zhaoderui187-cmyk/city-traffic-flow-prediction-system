@@ -23,7 +23,7 @@ function formatTooltipValue(value: number | string): string {
   if (!Number.isFinite(numericValue)) {
     return String(value);
   }
-  return `${numericValue.toFixed(2)} Veh/h`;
+  return `${numericValue.toFixed(2)} 辆/小时`;
 }
 
 export function TrafficForecastChart({

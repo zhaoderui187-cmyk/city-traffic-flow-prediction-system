@@ -62,7 +62,7 @@ async function postJson<TResponse>(
       typeof data === "object" && data !== null && "detail" in data
         ? (data as { detail?: unknown }).detail
         : data;
-    throw new TrafficApiError(`Request failed for ${path}`, response.status, detail);
+    throw new TrafficApiError(`接口请求失败：${path}`, response.status, detail);
   }
 
   return data as TResponse;

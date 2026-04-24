@@ -71,32 +71,32 @@ export function KPIBoard({
         <MetricCard
           label="预测流量"
           value={formatNumber(kpiSnapshot?.veh_per_hour, 1)}
-          unit="Veh/h"
+          unit="辆/小时"
           accent="border-sky-200"
         />
         <MetricCard
           label="观测参考"
           value={formatNumber(kpiSnapshot?.actual_veh_per_hour, 1)}
-          unit="Veh/h"
+          unit="辆/小时"
           accent="border-slate-200"
         />
         <MetricCard
           label="优化后流量"
           value={formatNumber(latestOptimized, 1)}
-          unit="Veh/h"
+          unit="辆/小时"
           accent="border-emerald-200"
         />
       </div>
 
       <div className="mt-3 flex flex-wrap gap-2 text-sm text-slate-600">
         <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
-          基准预测：{formatNumber(latestPrediction, 1)} Veh/h
+          基准预测：{formatNumber(latestPrediction, 1)} 辆/小时
         </span>
         <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
-          辅助车速：{formatNumber(kpiSnapshot?.avg_speed_kmh, 1)} km/h
+          辅助车速：{formatNumber(kpiSnapshot?.avg_speed_kmh, 1)} 公里/小时
         </span>
         <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
-          估算碳排：{formatNumber(kpiSnapshot?.carbon_emission_kg_per_h, 1)} kg/h
+          估算碳排：{formatNumber(kpiSnapshot?.carbon_emission_kg_per_h, 1)} 千克/小时
         </span>
         <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
           同比：{formatRate(kpiSnapshot?.yoy_rate)}

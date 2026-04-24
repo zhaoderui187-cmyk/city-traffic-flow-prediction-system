@@ -17,6 +17,7 @@ import type {
   JsonValue,
   KpiSnapshot,
   LLMDecisionRequest,
+  LLMDecisionResponse,
   ModelMetricsSummary,
   TrafficChartPoint,
   TrafficContextState,
@@ -45,6 +46,13 @@ interface StrategyHistoryItem {
   text: string;
   isFallback: boolean;
 }
+
+const COMMAND_LEVEL_LABELS: Record<string, string> = {
+  green: "绿色",
+  yellow: "黄色",
+  orange: "橙色",
+  red: "红色",
+};
 
 function useDebounce<T>(value: T, delay: number): T {
   const [debouncedValue, setDebouncedValue] = useState(value);
@@ -124,6 +132,50 @@ function buildDecisionPayload(
     predicted_series: nodeSeries,
     horizon_steps: nodeSeries.length,
   };
+}
+
+function formatCommandLevel(commandLevel: string): string {
+  return COMMAND_LEVEL_LABELS[commandLevel.trim().toLowerCase()] ?? commandLevel;
+}
+
+function formatStrategyList(label: string, items: string[]): string {
+  const normalizedItems = items
+    .map((item) => item.trim().replace(/[。；;]+$/g, ""))
+    .filter(Boolean);
+  if (normalizedItems.length === 0) {
+    return "";
+  }
+  return `${label}：${normalizedItems.join("；")}。`;
+}
+
+function localizeLegacyStrategyText(text: string): string {
+  return text
+    .replace(/\[Response Level\]\s*(green|yellow|orange|red)/gi, (_, level: string) => {
+      return `响应等级：${formatCommandLevel(level)}`;
+    })
+    .replace(/\[Strategy\]\s*/g, "策略摘要：")
+    .replace(/\[Action Plan\]\s*/g, "行动方案：")
+    .replace(/\[Public Guidance\]\s*/g, "公众引导：")
+    .replace(/\[Risk Controls\]\s*/g, "风险控制：");
+}
+
+function formatDecisionForDisplay(response: LLMDecisionResponse): string {
+  const strategy = response.structured_strategy;
+  if (strategy) {
+    const lines = [
+      `响应等级：${formatCommandLevel(strategy.command_level)}`,
+      strategy.strategy_summary.trim() ? `策略摘要：${strategy.strategy_summary.trim()}` : "",
+      formatStrategyList("行动方案", strategy.action_plan),
+      formatStrategyList("公众引导", strategy.public_guidance),
+      formatStrategyList("风险控制", strategy.risk_controls),
+    ].filter(Boolean);
+
+    if (lines.length > 0) {
+      return lines.join("\n");
+    }
+  }
+
+  return localizeLegacyStrategyText(response.strategy_text ?? "");
 }
 
 function AIEngineBadge({
@@ -416,7 +468,7 @@ export function TrafficDashboard({
     try {
       const llmPayload = buildDecisionPayload(predictResponseSnapshot, decisionContextSnapshot, nodeIndex);
       const llmDecisionResponse = await requestLlmDecision(llmPayload, { baseUrl });
-      const nextStrategyText = llmDecisionResponse.strategy_text ?? "";
+      const nextStrategyText = formatDecisionForDisplay(llmDecisionResponse);
       const nextAiStatus: AIEngineStatus = {
         isFallback: llmDecisionResponse.is_fallback,
         fallbackReason: llmDecisionResponse.fallback_reason,

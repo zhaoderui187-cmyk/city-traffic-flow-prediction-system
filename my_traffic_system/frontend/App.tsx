@@ -66,7 +66,7 @@ export function App(): JSX.Element {
             <div className="grid gap-3 sm:grid-cols-2">
               <HeaderBadge label="核心模型" value="AGCRN" />
               <HeaderBadge label="实验数据集" value="PEMSD4（旧金山湾区）" />
-              <HeaderBadge label="预测目标" value="交通流量（Veh/h）" />
+              <HeaderBadge label="预测目标" value="交通流量（辆/小时）" />
               <HeaderBadge label="部署权重" value="agcrn_pemsd4_latest.m" />
             </div>
           </div>
