@@ -1,45 +1,49 @@
 # 基于大数据的城市交通流量预测系统
 
-这个仓库当前交付的主体，不再是“论文工作目录”，而是一套可运行的交通流量预测项目。
+本项目是面向毕业设计答辩的城市交通流量预测系统。系统以 `AGCRN + PEMSD4` 为固定主线，复用 LibCity 的时空预测能力，在此基础上实现在线预测、指标展示、路网热点分析、交通风险预警和 AI 辅助疏导建议。
 
-项目底层复用 `LibCity` 的时空预测能力，上层围绕固定主线 `AGCRN + PEMSD4` 提供训练、在线推理、前端可视化和可选的 AI 辅助建议能力，适合毕业设计演示、课程项目展示和后续二次开发。
+项目目标不是展示一个通用研究框架，而是交付一套能稳定运行、能解释预测结果、适合现场演示的交通预测应用。
 
-## 项目定位
+## 系统功能
 
-- 主任务：短时交通流量预测
-- 默认模型：`AGCRN`
-- 默认数据集：`PEMSD4`
-- 后端：FastAPI
-- 前端：Vite + React + TypeScript + TailwindCSS
-- 辅助能力：LLM 建议模块，可关闭或使用 fallback，不影响主预测演示
+- 短时交通流量预测：加载已训练 AGCRN 权重，对 PEMSD4 路网数据进行在线推理。
+- 预测曲线展示：对比历史观测、模型预测和 AI 优化后的交通流量变化。
+- 核心指标看板：展示预测流量、观测参考、平均车速、碳排估算、同比和环比等指标。
+- 路网热点热力图：根据预测结果展示高压力节点，并支持点击节点切换主预测曲线。
+- 交通风险预警：结合拥堵指数、速度、事件数和热点强度，给出正常、关注、预警、严重四类状态。
+- AI 辅助建议：基于预测结果生成交通疏导建议；外部大模型不可用时会自动回退到本地容灾逻辑。
 
-## 仓库结构
+## 技术路线
 
-- `my_traffic_system/`
-  项目主应用，包括后端接口、在线推理、前端页面、训练脚本和部署文件
-- `libcity/`
-  作为底层能力复用的 LibCity 框架代码
-- `raw_data/`
-  数据集目录，默认主线使用 `PEMSD4`
-- `test/`
-  自动化测试
-- `requirements.txt`
-  Python 依赖
+- 预测模型：`AGCRN`
+- 数据集：`PEMSD4`
+- 底层框架：`LibCity`
+- 后端服务：`FastAPI`
+- 前端页面：`Vite + React + TypeScript + TailwindCSS`
+- 本地持久化：`SQLite`，用于记录预测、决策和服务日志
 
-系统主应用的详细说明见 [`my_traffic_system/README.md`](./my_traffic_system/README.md)。
+## 目录结构
 
-## 快速开始
+```text
+.
+├── libcity/                 # LibCity 底层框架代码
+├── my_traffic_system/       # 本项目主应用
+│   ├── api_server.py        # FastAPI 接口服务
+│   ├── persistent_inference.py
+│   ├── train_flow_model.py
+│   ├── frontend/            # React 前端页面
+│   ├── weights/             # 默认 AGCRN 权重与配置快照
+│   └── deploy/              # 部署配置
+├── raw_data/                # 数据集目录，本地放置 PEMSD4
+├── test/                    # 自动化测试
+└── requirements.txt         # Python 依赖
+```
 
-### 0. 准备数据集
+## 数据准备
 
-本项目默认使用 `PEMSD4` 数据集。完整数据文件不随 GitHub 仓库提交，原因是 `PEMSD4.dyna` 约 299 MB，超过 GitHub 普通仓库单文件限制。
+答辩机本地已放置完整 `PEMSD4` 数据集。若换机运行，需要先准备数据文件。
 
-请先从 LibCity 官方数据集入口下载 `PEMSD4`：
-
-- Google Drive: https://drive.google.com/drive/folders/1g5v2Gq1tkOq8XO0HDCZ9nOTtRpB6-gPe?usp=sharing
-- 百度网盘: https://pan.baidu.com/s/1qEfcXBO-QwZfiT0G3IYMpQ ，提取码：`1231`
-
-下载并解压后放到：
+下载 `PEMSD4` 后放置为以下结构：
 
 ```text
 raw_data/
@@ -50,7 +54,9 @@ raw_data/
     PEMSD4.rel
 ```
 
-更详细的说明见 [`raw_data/README.md`](./raw_data/README.md)。如果 clone 项目后直接运行但报数据缺失，优先检查这里。
+数据文件较大，不纳入代码提交。具体放置说明见 `raw_data/README.md`。
+
+## 快速运行
 
 ### 1. 安装 Python 依赖
 
@@ -64,9 +70,11 @@ pip install -r requirements.txt
 uvicorn my_traffic_system.api_server:app --host 0.0.0.0 --port 8000
 ```
 
-接口文档默认地址：
+后端接口文档：
 
-- `http://127.0.0.1:8000/docs`
+```text
+http://127.0.0.1:8000/docs
+```
 
 ### 3. 启动前端
 
@@ -76,23 +84,31 @@ npm install
 npm run dev
 ```
 
-### 4. 一键启动
-
-Windows 本地演示可直接使用：
+### 4. Windows 一键启动
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\my_traffic_system\start_system.ps1
 ```
 
+## 主要接口
+
+### `POST /api/predict`
+
+执行交通流量预测，返回预测曲线、实际参考序列、KPI、路网热点和模型评估指标。
+
+### `POST /api/llm_decision`
+
+根据当前拥堵指标和预测序列生成交通疏导建议，返回结构化策略和优化后的预测曲线。
+
 ## 训练与权重导出
 
-训练默认主线并导出稳定权重：
+训练默认模型并导出稳定权重：
 
 ```bash
 python my_traffic_system/train_flow_model.py --gpu true --gpu_id 0 --max_epoch 30 --dataset PEMSD4 --model AGCRN --export_weights_path my_traffic_system/weights/agcrn_pemsd4_latest.m
 ```
 
-如果已经有实验缓存，也可以直接基于已有实验刷新导出权重：
+如果已有实验缓存，可基于缓存刷新权重：
 
 ```bash
 python my_traffic_system/train_flow_model.py --train false --gpu true --gpu_id 0 --exp_id 20260321 --dataset PEMSD4 --model AGCRN --export_weights_path my_traffic_system/weights/agcrn_pemsd4_latest.m
@@ -100,24 +116,37 @@ python my_traffic_system/train_flow_model.py --train false --gpu true --gpu_id 0
 
 ## 本地配置
 
-LLM 相关密钥和本地配置不应提交到仓库。
+AI 建议模块会优先读取环境变量，其次读取本地配置文件：
 
-- 示例文件：`my_traffic_system/local_settings.example.json`
-- 本地实际配置：`my_traffic_system/local_settings.json`
+```text
+my_traffic_system/local_settings.json
+```
 
-项目代码会优先读取环境变量，其次读取本地 `local_settings.json`。答辩或演示时，保留本地配置即可，不需要现场手动输入 key。
+该文件用于保存本地大模型配置和密钥，不提交到代码仓库。示例见：
 
-## 测试
+```text
+my_traffic_system/local_settings.example.json
+```
 
-可先运行和主应用直接相关的测试：
+## 测试验证
+
+运行主应用相关测试：
 
 ```bash
 python -m unittest test.test_my_traffic_system_utils
 python -m unittest test.test_my_traffic_system_api
 ```
 
-## 说明
+运行前端构建：
 
-- 本仓库已经移除论文正文、配图脚本、docx 解包目录和截图产物，保持代码仓库只承载项目本身。
-- `LibCity` 目录保留，是因为当前系统训练与推理仍然依赖其底层数据和模型能力。
-- AI 建议模块属于可选增强层，不是交通流量预测主链路本身。
+```bash
+cd my_traffic_system/frontend
+npm run build
+```
+
+## 毕设说明
+
+- 系统主线固定为 `AGCRN + PEMSD4`，保证训练、推理和演示流程稳定。
+- 路网热点热力图和风险预警面板是预测结果解释层，用于增强答辩展示效果。
+- AI 辅助建议是增强功能，不改变交通流量预测主链路。
+- `LibCity` 目录保留，因为训练和推理仍依赖其数据处理、模型和执行器能力。

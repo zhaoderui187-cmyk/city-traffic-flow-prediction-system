@@ -42,13 +42,6 @@ export interface TrafficDashboardProps {
   onAIEngineStatusChange?: (status: AIEngineStatus) => void;
 }
 
-interface StrategyHistoryItem {
-  id: string;
-  createdAt: string;
-  text: string;
-  isFallback: boolean;
-}
-
 const COMMAND_LEVEL_LABELS: Record<string, string> = {
   green: "绿色",
   yellow: "黄色",
@@ -216,7 +209,6 @@ function AIEngineBadge({
 function DecisionPanel({
   status,
   strategyText,
-  history,
   isDecisionLoading,
   canGenerate,
   onGenerate,
@@ -224,7 +216,6 @@ function DecisionPanel({
 }: {
   status: AIEngineStatus;
   strategyText: string;
-  history: StrategyHistoryItem[];
   isDecisionLoading: boolean;
   canGenerate: boolean;
   onGenerate: () => void;
@@ -240,7 +231,7 @@ function DecisionPanel({
   }
 
   return (
-    <section className="flex flex-col rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm xl:h-[620px]">
+    <section className="rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="text-xs uppercase tracking-[0.24em] text-emerald-600">决策输出</div>
@@ -265,47 +256,8 @@ function DecisionPanel({
         </div>
       ) : null}
 
-      <div className="mb-3 max-h-[220px] overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 px-4 py-4 text-sm leading-7 text-slate-700">
+      <div className="max-h-[300px] overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 px-4 py-4 text-sm leading-7 text-slate-700">
         {displayText}
-      </div>
-
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div className="mb-2 text-sm font-medium text-slate-800">历史决策记录</div>
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-          {history.length > 0 ? (
-            history.map((item, index) => (
-              <article
-                key={item.id}
-                className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700"
-              >
-                <div className="mb-2 flex items-center justify-between gap-2 text-xs text-slate-500">
-                  <span>{index === 0 ? "最新结果" : `历史记录 ${index}`}</span>
-                  <span>{item.createdAt}</span>
-                </div>
-                <div className="line-clamp-6 whitespace-pre-line leading-6">{item.text}</div>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <span
-                    className={`rounded-full border px-2 py-1 text-[11px] ${
-                      item.isFallback
-                        ? "border-amber-200 bg-amber-50 text-amber-700"
-                        : "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    }`}
-                  >
-                    {index === 0
-                      ? item.isFallback
-                        ? "最近一次容灾结果"
-                        : "最近一次在线结果"
-                      : "历史记录"}
-                  </span>
-                </div>
-              </article>
-            ))
-          ) : (
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-3 py-6 text-sm text-slate-500">
-              当前尚无历史决策记录。
-            </div>
-          )}
-        </div>
       </div>
     </section>
   );
@@ -347,7 +299,6 @@ export function TrafficDashboard({
   const [strategyText, setStrategyText] = useState("");
   const [cacheHit, setCacheHit] = useState(false);
   const [aiEngineStatus, setAiEngineStatus] = useState<AIEngineStatus>({});
-  const [strategyHistory, setStrategyHistory] = useState<StrategyHistoryItem[]>([]);
   const [predictResponseSnapshot, setPredictResponseSnapshot] = useState<TrafficPredictResponse | null>(null);
   const [llmDecisionSnapshot, setLlmDecisionSnapshot] = useState<LLMDecisionResponse | null>(null);
   const [decisionContextSnapshot, setDecisionContextSnapshot] = useState<TrafficContextState | null>(null);
@@ -502,27 +453,6 @@ export function TrafficDashboard({
       setLlmDecisionSnapshot(llmDecisionResponse);
       setStrategyText(nextStrategyText);
       setAiEngineStatus(nextAiStatus);
-
-      if (nextStrategyText.trim()) {
-        setStrategyHistory((previous) => {
-          const historyItem: StrategyHistoryItem = {
-            id: `${Date.now()}-${previous.length}`,
-            createdAt: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
-            text: nextStrategyText,
-            isFallback: nextAiStatus.isFallback === true,
-          };
-
-          if (
-            previous[0] &&
-            previous[0].text === historyItem.text &&
-            previous[0].isFallback === historyItem.isFallback
-          ) {
-            return previous;
-          }
-
-          return [historyItem, ...previous].slice(0, 12);
-        });
-      }
     } catch (error) {
       const message = formatErrorMessage(error);
       if (message) {
@@ -549,7 +479,6 @@ export function TrafficDashboard({
           <DecisionPanel
             status={aiEngineStatus}
             strategyText={strategyText}
-            history={strategyHistory}
             isDecisionLoading={isDecisionLoading}
             canGenerate={Boolean(predictResponseSnapshot) && !isLoading}
             onGenerate={() => {
