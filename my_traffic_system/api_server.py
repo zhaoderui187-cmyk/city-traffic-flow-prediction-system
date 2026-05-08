@@ -26,7 +26,12 @@ from my_traffic_system.engine import (
     get_dataset,
     get_model,
 )
-from my_traffic_system.persistence import record_decision, record_prediction, record_service_log
+from my_traffic_system.persistence import (
+    query_history_records,
+    record_decision,
+    record_prediction,
+    record_service_log,
+)
 from my_traffic_system.persistent_inference import PersistentEngineManager
 
 
@@ -1223,6 +1228,22 @@ def predict(request: PredictRequest) -> Dict[str, Any]:
         except Exception:
             pass
         raise HTTPException(status_code=500, detail=f"Prediction failed: {exc}") from exc
+
+
+@app.get("/api/history")
+def history(limit: int = 12) -> Dict[str, Any]:
+    try:
+        return {
+            "success": True,
+            **query_history_records(limit),
+        }
+    except Exception as exc:
+        LOGGER.exception("History request failed.")
+        try:
+            record_service_log("history_request", "ERROR", f"History query failed: {exc}")
+        except Exception:
+            pass
+        raise HTTPException(status_code=500, detail=f"History query failed: {exc}") from exc
 
 
 @app.post("/api/llm_decision")

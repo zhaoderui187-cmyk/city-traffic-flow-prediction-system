@@ -4,7 +4,7 @@ import json
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from my_traffic_system.engine import REPO_ROOT
@@ -13,6 +13,8 @@ from my_traffic_system.engine import REPO_ROOT
 DB_ROOT = REPO_ROOT / "my_traffic_system" / "runtime_cache"
 DB_PATH = DB_ROOT / "traffic_system.db"
 SQLITE_TIMEOUT_SECONDS = 30.0
+DEFAULT_HISTORY_LIMIT = 12
+MAX_HISTORY_LIMIT = 50
 _DATABASE_LOCK = threading.Lock()
 _DATABASE_READY = False
 
@@ -92,6 +94,22 @@ def _ensure_database() -> None:
 
 def _json_dumps(payload: Dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _json_loads(payload: str) -> Dict[str, Any]:
+    try:
+        loaded = json.loads(payload)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def normalize_history_limit(limit: Any, default: int = DEFAULT_HISTORY_LIMIT) -> int:
+    try:
+        parsed = int(limit)
+    except (TypeError, ValueError):
+        parsed = default
+    return max(1, min(parsed, MAX_HISTORY_LIMIT))
 
 
 def _get_connection() -> sqlite3.Connection:
@@ -181,9 +199,105 @@ def record_service_log(event_type: str, level: str, detail: str) -> Optional[int
         return int(cursor.lastrowid)
 
 
+def _prediction_history_item(row: sqlite3.Row) -> Dict[str, Any]:
+    response_summary = _json_loads(row["response_summary"])
+    kpi_snapshot = response_summary.get("kpi_snapshot")
+    model_metrics = response_summary.get("model_metrics")
+    prediction_timestamps = response_summary.get("prediction_timestamps")
+
+    return {
+        "record_id": row["record_id"],
+        "created_at": row["created_at"],
+        "model_name": row["model_name"],
+        "dataset_name": row["dataset_name"],
+        "sample_offset": row["sample_offset"],
+        "horizon_steps": row["horizon_steps"],
+        "cache_hit": bool(row["cache_hit"]),
+        "success": bool(response_summary.get("success", False)),
+        "service_mode": response_summary.get("service_mode"),
+        "prediction_timestamps": prediction_timestamps if isinstance(prediction_timestamps, list) else [],
+        "kpi_snapshot": kpi_snapshot if isinstance(kpi_snapshot, dict) else None,
+        "model_metrics": model_metrics if isinstance(model_metrics, dict) else None,
+    }
+
+
+def _decision_history_item(row: sqlite3.Row) -> Dict[str, Any]:
+    response_summary = _json_loads(row["response_summary"])
+    adjustments_payload = _json_loads(row["optimized_adjustments"])
+    optimized_adjustments = adjustments_payload.get("optimized_adjustments", [])
+    structured_strategy = response_summary.get("structured_strategy")
+
+    return {
+        "record_id": row["record_id"],
+        "created_at": row["created_at"],
+        "llm_provider": row["llm_provider"],
+        "llm_model": row["llm_model"],
+        "is_fallback": bool(row["is_fallback"]),
+        "success": bool(response_summary.get("success", False)),
+        "strategy_text": row["strategy_text"],
+        "optimized_adjustments": optimized_adjustments if isinstance(optimized_adjustments, list) else [],
+        "structured_strategy": structured_strategy if isinstance(structured_strategy, dict) else None,
+    }
+
+
+def _service_log_item(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "created_at": row["created_at"],
+        "event_type": row["event_type"],
+        "level": row["level"],
+        "detail": row["detail"],
+    }
+
+
+def query_history_records(limit: Any = DEFAULT_HISTORY_LIMIT) -> Dict[str, List[Dict[str, Any]]]:
+    normalized_limit = normalize_history_limit(limit)
+
+    with _get_connection() as connection:
+        prediction_rows = connection.execute(
+            """
+            SELECT record_id, created_at, model_name, dataset_name, sample_offset,
+                   horizon_steps, cache_hit, response_summary
+            FROM prediction_record
+            ORDER BY created_at DESC, record_id DESC
+            LIMIT ?
+            """,
+            (normalized_limit,),
+        ).fetchall()
+        decision_rows = connection.execute(
+            """
+            SELECT record_id, created_at, llm_provider, llm_model, is_fallback,
+                   strategy_text, optimized_adjustments, response_summary
+            FROM decision_record
+            ORDER BY created_at DESC, record_id DESC
+            LIMIT ?
+            """,
+            (normalized_limit,),
+        ).fetchall()
+        service_log_rows = connection.execute(
+            """
+            SELECT id, created_at, event_type, level, detail
+            FROM service_log
+            ORDER BY created_at DESC, id DESC
+            LIMIT ?
+            """,
+            (normalized_limit,),
+        ).fetchall()
+
+    return {
+        "prediction_records": [_prediction_history_item(row) for row in prediction_rows],
+        "decision_records": [_decision_history_item(row) for row in decision_rows],
+        "service_logs": [_service_log_item(row) for row in service_log_rows],
+    }
+
+
 __all__ = [
     "DB_PATH",
+    "DEFAULT_HISTORY_LIMIT",
+    "MAX_HISTORY_LIMIT",
     "SCHEMA_SQL",
+    "normalize_history_limit",
+    "query_history_records",
     "record_decision",
     "record_prediction",
     "record_service_log",

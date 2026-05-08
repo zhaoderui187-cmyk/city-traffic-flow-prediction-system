@@ -13,7 +13,7 @@ from my_traffic_system.api_server import (
     _normalize_llm_decision_payload,
     _reset_local_settings_cache,
 )
-from my_traffic_system.persistence import DB_PATH, SCHEMA_SQL
+from my_traffic_system.persistence import DB_PATH, SCHEMA_SQL, normalize_history_limit
 from my_traffic_system.persistent_inference import _normalize_large_event_density, _safe_float, _safe_int
 
 
@@ -40,13 +40,19 @@ class TrafficSystemUtilsTest(unittest.TestCase):
         self.assertAlmostEqual(summary["averages"]["masked_mae"], 21.0)
         self.assertAlmostEqual(summary["averages"]["masked_rmse"], 32.0)
         self.assertAlmostEqual(summary["last_horizon"]["r2"], 0.93)
-        self.assertIn("masked metrics", summary["note"])
+        self.assertIn("MAPE", summary["note"])
 
     def test_schema_contains_required_tables(self) -> None:
         self.assertIn("prediction_record", SCHEMA_SQL)
         self.assertIn("decision_record", SCHEMA_SQL)
         self.assertIn("service_log", SCHEMA_SQL)
         self.assertTrue(str(DB_PATH).endswith("traffic_system.db"))
+
+    def test_normalize_history_limit_clamps_request_size(self) -> None:
+        self.assertEqual(normalize_history_limit(0), 1)
+        self.assertEqual(normalize_history_limit(12), 12)
+        self.assertEqual(normalize_history_limit(999), 50)
+        self.assertEqual(normalize_history_limit("bad"), 12)
 
     def test_normalize_llm_decision_payload_recovers_command_level(self) -> None:
         decision = _normalize_llm_decision_payload(

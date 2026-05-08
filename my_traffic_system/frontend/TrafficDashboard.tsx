@@ -1,11 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 
 import { buildTrafficChartData, extractNodePredictionSeries } from "./chartAdapters";
 import { ControlPanel, updateHotspotsForPeak } from "./ControlPanel";
+import { HistoryPanel } from "./HistoryPanel";
 import { KPIBoard } from "./KPIBoard";
 import { ModelMetricsPanel } from "./ModelMetricsPanel";
+import { RiskAlertPanel } from "./RiskAlertPanel";
+import { TrafficHeatmapPanel } from "./TrafficHeatmapPanel";
 import { TrafficForecastChart } from "./TrafficForecastChart";
 import {
+  requestHistory,
   requestLlmDecision,
   requestPrediction,
   TrafficApiError,
@@ -20,6 +24,7 @@ import type {
   LLMDecisionResponse,
   ModelMetricsSummary,
   TrafficChartPoint,
+  TrafficHistoryResponse,
   TrafficContextState,
   TrafficModelName,
   TrafficPredictRequest,
@@ -340,14 +345,19 @@ export function TrafficDashboard({
   const [chartData, setChartData] = useState<TrafficChartPoint[]>([]);
   const [kpiSnapshot, setKpiSnapshot] = useState<KpiSnapshot | null>(null);
   const [modelMetrics, setModelMetrics] = useState<ModelMetricsSummary | null>(null);
+  const [historySnapshot, setHistorySnapshot] = useState<TrafficHistoryResponse | null>(null);
   const [predictionErrorMessage, setPredictionErrorMessage] = useState<string | null>(null);
   const [decisionErrorMessage, setDecisionErrorMessage] = useState<string | null>(null);
+  const [historyErrorMessage, setHistoryErrorMessage] = useState<string | null>(null);
   const [strategyText, setStrategyText] = useState("");
   const [cacheHit, setCacheHit] = useState(false);
   const [aiEngineStatus, setAiEngineStatus] = useState<AIEngineStatus>({});
   const [strategyHistory, setStrategyHistory] = useState<StrategyHistoryItem[]>([]);
   const [predictResponseSnapshot, setPredictResponseSnapshot] = useState<TrafficPredictResponse | null>(null);
+  const [llmDecisionSnapshot, setLlmDecisionSnapshot] = useState<LLMDecisionResponse | null>(null);
   const [decisionContextSnapshot, setDecisionContextSnapshot] = useState<TrafficContextState | null>(null);
+  const [selectedNodeIndex, setSelectedNodeIndex] = useState(nodeIndex);
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false);
 
   const debouncedEnvironmentParams = useDebounce(environmentParams, 300);
   const debouncedTrafficContext = useDebounce(trafficContext, 300);
@@ -355,6 +365,42 @@ export function TrafficDashboard({
   useEffect(() => {
     onAIEngineStatusChange?.(aiEngineStatus);
   }, [aiEngineStatus, onAIEngineStatusChange]);
+
+  useEffect(() => {
+    setSelectedNodeIndex(nodeIndex);
+  }, [nodeIndex]);
+
+  const loadHistory = useCallback(async (): Promise<void> => {
+    setIsHistoryLoading(true);
+    setHistoryErrorMessage(null);
+
+    try {
+      const historyResponse = await requestHistory(12, { baseUrl });
+      setHistorySnapshot(historyResponse);
+    } catch (error) {
+      const message = formatErrorMessage(error);
+      setHistoryErrorMessage(message ? `历史记录加载失败：${message}` : "历史记录加载失败。");
+    } finally {
+      setIsHistoryLoading(false);
+    }
+  }, [baseUrl]);
+
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
+
+  useEffect(() => {
+    if (!predictResponseSnapshot) {
+      setChartData([]);
+      return;
+    }
+
+    setChartData(
+      buildTrafficChartData(predictResponseSnapshot, llmDecisionSnapshot ?? undefined, {
+        nodeIndex: selectedNodeIndex,
+      }),
+    );
+  }, [llmDecisionSnapshot, predictResponseSnapshot, selectedNodeIndex]);
 
   useEffect(() => {
     let cancelled = false;
@@ -368,6 +414,7 @@ export function TrafficDashboard({
         setStrategyText("");
         setAiEngineStatus({});
         setPredictResponseSnapshot(null);
+        setLlmDecisionSnapshot(null);
         setDecisionContextSnapshot(null);
         setPredictionErrorMessage("请先提供可用的 AGCRN 模型权重文件，再启动在线推理。");
         return;
@@ -401,6 +448,7 @@ export function TrafficDashboard({
       setDecisionErrorMessage(null);
       setStrategyText("");
       setAiEngineStatus({});
+      setLlmDecisionSnapshot(null);
 
       try {
         const predictResponse = await requestPrediction(predictPayload, requestOptions);
@@ -411,10 +459,13 @@ export function TrafficDashboard({
 
         setPredictResponseSnapshot(predictResponse);
         setDecisionContextSnapshot(debouncedTrafficContext);
-        setChartData(buildTrafficChartData(predictResponse, undefined, { nodeIndex }));
+        setSelectedNodeIndex((current) =>
+          predictResponse.num_nodes > 0 && current >= predictResponse.num_nodes ? 0 : current,
+        );
         setKpiSnapshot(predictResponse.kpi_snapshot ?? null);
         setModelMetrics(predictResponse.model_metrics ?? null);
         setCacheHit(predictResponse.cache_hit ?? false);
+        void loadHistory();
       } catch (error) {
         if (cancelled || (error instanceof DOMException && error.name === "AbortError")) {
           return;
@@ -429,6 +480,7 @@ export function TrafficDashboard({
         setModelMetrics(null);
         setCacheHit(false);
         setPredictResponseSnapshot(null);
+        setLlmDecisionSnapshot(null);
         setDecisionContextSnapshot(null);
       } finally {
         if (!cancelled) {
@@ -450,8 +502,8 @@ export function TrafficDashboard({
     debouncedEnvironmentParams,
     debouncedTrafficContext,
     horizonSteps,
+    loadHistory,
     modelName,
-    nodeIndex,
     runtimeDatasetName,
     sampleOffset,
     weightsPath,
@@ -466,7 +518,7 @@ export function TrafficDashboard({
     setDecisionErrorMessage(null);
 
     try {
-      const llmPayload = buildDecisionPayload(predictResponseSnapshot, decisionContextSnapshot, nodeIndex);
+      const llmPayload = buildDecisionPayload(predictResponseSnapshot, decisionContextSnapshot, selectedNodeIndex);
       const llmDecisionResponse = await requestLlmDecision(llmPayload, { baseUrl });
       const nextStrategyText = formatDecisionForDisplay(llmDecisionResponse);
       const nextAiStatus: AIEngineStatus = {
@@ -474,9 +526,10 @@ export function TrafficDashboard({
         fallbackReason: llmDecisionResponse.fallback_reason,
       };
 
-      setChartData(buildTrafficChartData(predictResponseSnapshot, llmDecisionResponse, { nodeIndex }));
+      setLlmDecisionSnapshot(llmDecisionResponse);
       setStrategyText(nextStrategyText);
       setAiEngineStatus(nextAiStatus);
+      void loadHistory();
 
       if (nextStrategyText.trim()) {
         setStrategyHistory((previous) => {
@@ -544,6 +597,13 @@ export function TrafficDashboard({
             cacheHit={cacheHit}
           />
 
+          <RiskAlertPanel
+            kpiSnapshot={kpiSnapshot}
+            heatmap={predictResponseSnapshot?.spatial_heatmap ?? []}
+            trafficContext={trafficContext}
+            isLoading={isLoading}
+          />
+
           <ModelMetricsPanel metrics={modelMetrics} />
 
           <section className="rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm">
@@ -555,7 +615,9 @@ export function TrafficDashboard({
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">{modelName}</span>
                 <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">{datasetName}</span>
-                <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">节点 #{nodeIndex}</span>
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
+                  节点 #{selectedNodeIndex}
+                </span>
               </div>
             </div>
 
@@ -577,6 +639,22 @@ export function TrafficDashboard({
               </div>
             )}
           </section>
+
+          <TrafficHeatmapPanel
+            heatmap={predictResponseSnapshot?.spatial_heatmap ?? []}
+            selectedNodeIndex={selectedNodeIndex}
+            onNodeSelect={setSelectedNodeIndex}
+            isLoading={isLoading}
+          />
+
+          <HistoryPanel
+            history={historySnapshot}
+            isLoading={isHistoryLoading}
+            errorMessage={historyErrorMessage}
+            onRefresh={() => {
+              void loadHistory();
+            }}
+          />
         </div>
       </div>
     </div>

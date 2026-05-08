@@ -8,7 +8,9 @@
 - 调整少量场景参数
 - 查看 KPI 与模型评估指标
 - 对比历史观测、基准预测和优化后曲线
+- 查看路网热点热力图和交通风险预警
 - 手动触发 AI 建议
+- 追踪最近预测、AI 决策和服务日志
 
 ## 关键文件
 
@@ -20,12 +22,18 @@
   场景参数输入
 - `KPIBoard.tsx`
   当前场景下的业务指标卡片
+- `RiskAlertPanel.tsx`
+  基于 KPI、热点和事件信息展示交通风险等级
 - `ModelMetricsPanel.tsx`
   测试集评估指标面板
 - `TrafficForecastChart.tsx`
   预测主图
+- `TrafficHeatmapPanel.tsx`
+  基于后端 `spatial_heatmap` 展示节点热点网格，并支持切换曲线节点
+- `HistoryPanel.tsx`
+  查询并展示最近预测、AI 决策和服务日志摘要
 - `trafficApi.ts`
-  `/api/predict` 和 `/api/llm_decision` 的请求封装
+  `/api/predict`、`/api/llm_decision` 和 `/api/history` 的请求封装
 - `chartAdapters.ts`
   后端响应到图表数据的转换
 - `types.ts`
@@ -50,4 +58,5 @@ npm run build
 2. 使用 `chartAdapters.ts` 提取当前节点序列
 3. 用户手动点击后调用 `requestLlmDecision(...)`
 4. 根据 `optimized_adjustments` 或 `optimized_curve` 构建绿色优化曲线
-5. 页面更新 KPI、模型指标和图表
+5. 页面更新 KPI、模型指标、风险预警、热力图和图表
+6. 调用 `requestHistory(...)` 刷新最近运行记录

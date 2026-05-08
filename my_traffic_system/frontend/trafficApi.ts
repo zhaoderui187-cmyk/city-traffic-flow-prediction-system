@@ -1,6 +1,7 @@
 import type {
   LLMDecisionRequest,
   LLMDecisionResponse,
+  TrafficHistoryResponse,
   TrafficPredictRequest,
   TrafficPredictResponse,
 } from "./types";
@@ -68,6 +69,30 @@ async function postJson<TResponse>(
   return data as TResponse;
 }
 
+async function getJson<TResponse>(
+  path: string,
+  options: TrafficApiClientOptions = {},
+): Promise<TResponse> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const url = `${normalizeBaseUrl(options.baseUrl)}${path}`;
+
+  const response = await fetchImpl(url, {
+    method: "GET",
+    signal: options.signal,
+  });
+
+  const data = await parseJsonResponse(response);
+  if (!response.ok) {
+    const detail =
+      typeof data === "object" && data !== null && "detail" in data
+        ? (data as { detail?: unknown }).detail
+        : data;
+    throw new TrafficApiError(`接口请求失败：${path}`, response.status, detail);
+  }
+
+  return data as TResponse;
+}
+
 export async function requestPrediction(
   payload: TrafficPredictRequest,
   options: TrafficApiClientOptions = {},
@@ -80,4 +105,11 @@ export async function requestLlmDecision(
   options: TrafficApiClientOptions = {},
 ): Promise<LLMDecisionResponse> {
   return postJson<LLMDecisionResponse>("/api/llm_decision", payload, options);
+}
+
+export async function requestHistory(
+  limit = 12,
+  options: TrafficApiClientOptions = {},
+): Promise<TrafficHistoryResponse> {
+  return getJson<TrafficHistoryResponse>(`/api/history?limit=${encodeURIComponent(limit)}`, options);
 }

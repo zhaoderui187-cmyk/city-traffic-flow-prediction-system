@@ -16,7 +16,7 @@
 ## 目录说明
 
 - `api_server.py`
-  FastAPI 服务入口，提供 `/api/predict` 和 `/api/llm_decision`
+  FastAPI 服务入口，提供 `/api/predict`、`/api/llm_decision` 和 `/api/history`
 - `persistent_inference.py`
   常驻推理引擎，负责模型复用、场景扰动和结果缓存
 - `persistence.py`
@@ -103,6 +103,16 @@ python my_traffic_system/train_flow_model.py --train false --gpu true --gpu_id 0
 - `optimized_curve`
 
 如果没有可用的外部 LLM 配置，后端会自动回退到本地 mock 决策逻辑，保证演示主链路不被阻断。
+
+### `GET /api/history?limit=12`
+
+用于查询最近的系统运行摘要。主要返回字段包括：
+
+- `prediction_records`
+- `decision_records`
+- `service_logs`
+
+接口只返回摘要信息，不暴露完整请求 payload，便于前端展示最近预测、AI 决策和服务状态。
 
 ## 本地配置
 

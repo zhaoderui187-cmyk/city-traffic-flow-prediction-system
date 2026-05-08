@@ -8,6 +8,7 @@ export type NumericTensor =
   | number[][][][];
 
 export type TrafficModelName = "AGCRN";
+export type RiskAlertLevel = "normal" | "watch" | "warning" | "critical";
 
 export interface TrafficContextState {
   congestion_index: number;
@@ -83,6 +84,7 @@ export interface ModelMetricsSummary {
 
 export interface TrafficPredictResponse {
   success: boolean;
+  prediction_record_id?: string;
   service_mode: string;
   cache_hit: boolean;
   model_name: TrafficModelName;
@@ -129,6 +131,7 @@ export interface AIEngineStatus {
 
 export interface LLMDecisionResponse {
   success: boolean;
+  decision_record_id?: string;
   llm_provider: string;
   llm_model: string;
   api_key_configured: boolean;
@@ -174,4 +177,46 @@ export interface RechartsLineDefinition {
   stroke: string;
   strokeWidth: number;
   dot?: boolean;
+}
+
+export interface PredictionHistoryItem {
+  record_id: string;
+  created_at: string;
+  model_name: TrafficModelName | string;
+  dataset_name: string;
+  sample_offset: number;
+  horizon_steps?: number | null;
+  cache_hit: boolean;
+  success: boolean;
+  service_mode?: string | null;
+  prediction_timestamps: string[];
+  kpi_snapshot?: KpiSnapshot | null;
+  model_metrics?: ModelMetricsSummary | null;
+}
+
+export interface DecisionHistoryItem {
+  record_id: string;
+  created_at: string;
+  llm_provider: string;
+  llm_model: string;
+  is_fallback: boolean;
+  success: boolean;
+  strategy_text: string;
+  optimized_adjustments: number[];
+  structured_strategy?: StructuredStrategy | null;
+}
+
+export interface ServiceLogItem {
+  id: number;
+  created_at: string;
+  event_type: string;
+  level: string;
+  detail: string;
+}
+
+export interface TrafficHistoryResponse {
+  success: boolean;
+  prediction_records: PredictionHistoryItem[];
+  decision_records: DecisionHistoryItem[];
+  service_logs: ServiceLogItem[];
 }
