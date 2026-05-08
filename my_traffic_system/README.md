@@ -36,17 +36,45 @@
 
 ## 快速启动
 
-先在仓库根目录安装 Python 依赖：
+### 1. 准备 PEMSD4 数据集
+
+完整数据集不随 GitHub 仓库提交。请先从 LibCity 官方数据集入口下载 `PEMSD4`，并放到仓库根目录的 `raw_data/PEMSD4/` 下。
+
+下载入口：
+
+- Google Drive: https://drive.google.com/drive/folders/1g5v2Gq1tkOq8XO0HDCZ9nOTtRpB6-gPe?usp=sharing
+- 百度网盘: https://pan.baidu.com/s/1qEfcXBO-QwZfiT0G3IYMpQ ，提取码：`1231`
+
+放置完成后应包含：
+
+```text
+raw_data/
+  PEMSD4/
+    config.json
+    PEMSD4.dyna
+    PEMSD4.geo
+    PEMSD4.rel
+```
+
+如果缺少这些文件，在线推理和训练都会失败。完整说明见仓库根目录的 `raw_data/README.md`。
+
+### 2. 安装 Python 依赖
+
+在仓库根目录执行：
 
 ```bash
 pip install -r requirements.txt
 ```
+
+### 3. 启动后端
 
 启动后端：
 
 ```bash
 uvicorn my_traffic_system.api_server:app --host 0.0.0.0 --port 8000
 ```
+
+### 4. 启动前端
 
 启动前端：
 

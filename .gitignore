@@ -1,5 +1,6 @@
 /.vscode
 /raw_data/*
+!/raw_data/README.md
 /visualized_data/*
 /libcity/tmp/*
 /libcity/cache/*

@@ -30,6 +30,28 @@
 
 ## 快速开始
 
+### 0. 准备数据集
+
+本项目默认使用 `PEMSD4` 数据集。完整数据文件不随 GitHub 仓库提交，原因是 `PEMSD4.dyna` 约 299 MB，超过 GitHub 普通仓库单文件限制。
+
+请先从 LibCity 官方数据集入口下载 `PEMSD4`：
+
+- Google Drive: https://drive.google.com/drive/folders/1g5v2Gq1tkOq8XO0HDCZ9nOTtRpB6-gPe?usp=sharing
+- 百度网盘: https://pan.baidu.com/s/1qEfcXBO-QwZfiT0G3IYMpQ ，提取码：`1231`
+
+下载并解压后放到：
+
+```text
+raw_data/
+  PEMSD4/
+    config.json
+    PEMSD4.dyna
+    PEMSD4.geo
+    PEMSD4.rel
+```
+
+更详细的说明见 [`raw_data/README.md`](./raw_data/README.md)。如果 clone 项目后直接运行但报数据缺失，优先检查这里。
+
 ### 1. 安装 Python 依赖
 
 ```bash
