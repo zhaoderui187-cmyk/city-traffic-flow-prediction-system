@@ -159,6 +159,7 @@ def record_decision(request_payload: Dict[str, Any], response_payload: Dict[str,
         "llm_provider": response_payload.get("llm_provider"),
         "llm_model": response_payload.get("llm_model"),
         "is_fallback": bool(response_payload.get("is_fallback", False)),
+        "fallback_reason": response_payload.get("fallback_reason"),
         "structured_strategy": response_payload.get("structured_strategy"),
     }
     record_id = uuid4().hex
@@ -233,6 +234,7 @@ def _decision_history_item(row: sqlite3.Row) -> Dict[str, Any]:
         "llm_provider": row["llm_provider"],
         "llm_model": row["llm_model"],
         "is_fallback": bool(row["is_fallback"]),
+        "fallback_reason": response_summary.get("fallback_reason"),
         "success": bool(response_summary.get("success", False)),
         "strategy_text": row["strategy_text"],
         "optimized_adjustments": optimized_adjustments if isinstance(optimized_adjustments, list) else [],

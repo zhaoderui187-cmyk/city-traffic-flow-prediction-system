@@ -13,7 +13,7 @@ from my_traffic_system.api_server import (
     _normalize_llm_decision_payload,
     _reset_local_settings_cache,
 )
-from my_traffic_system.persistence import DB_PATH, SCHEMA_SQL, normalize_history_limit
+from my_traffic_system.persistence import DB_PATH, SCHEMA_SQL, normalize_history_limit, query_history_records, record_decision
 from my_traffic_system.persistent_inference import _normalize_large_event_density, _safe_float, _safe_int
 
 
@@ -53,6 +53,36 @@ class TrafficSystemUtilsTest(unittest.TestCase):
         self.assertEqual(normalize_history_limit(12), 12)
         self.assertEqual(normalize_history_limit(999), 50)
         self.assertEqual(normalize_history_limit("bad"), 12)
+
+    def test_history_records_include_decision_fallback_reason(self) -> None:
+        with TemporaryDirectory() as tmpdir:
+            db_root = Path(tmpdir)
+            db_path = db_root / "traffic_system.db"
+            with patch("my_traffic_system.persistence.DB_ROOT", db_root), patch(
+                "my_traffic_system.persistence.DB_PATH",
+                db_path,
+            ):
+                import my_traffic_system.persistence as persistence
+
+                persistence._DATABASE_READY = False
+                record_id = record_decision(
+                    {"congestion_metrics": {}},
+                    {
+                        "success": True,
+                        "llm_provider": "llm-mock-fallback",
+                        "llm_model": "deepseek-chat",
+                        "is_fallback": True,
+                        "fallback_reason": "外部大模型不可用，已切换为本地容灾决策。",
+                        "strategy_text": "测试策略",
+                        "optimized_adjustments": [0.98],
+                        "structured_strategy": {"command_level": "yellow"},
+                    },
+                )
+                history = query_history_records(1)
+                self.assertEqual(history["decision_records"][0]["record_id"], record_id)
+                self.assertTrue(history["decision_records"][0]["is_fallback"])
+                self.assertIn("本地容灾", history["decision_records"][0]["fallback_reason"])
+                persistence._DATABASE_READY = False
 
     def test_normalize_llm_decision_payload_recovers_command_level(self) -> None:
         decision = _normalize_llm_decision_payload(

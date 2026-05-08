@@ -2,7 +2,6 @@ export * from "./trafficApi";
 export * from "./App";
 export * from "./chartAdapters";
 export * from "./ControlPanel";
-export * from "./HistoryPanel";
 export * from "./KPIBoard";
 export * from "./ModelMetricsPanel";
 export * from "./RiskAlertPanel";

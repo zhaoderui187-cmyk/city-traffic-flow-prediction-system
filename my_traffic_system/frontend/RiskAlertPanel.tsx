@@ -12,6 +12,8 @@ export interface RiskAlertPanelProps {
 interface RiskAlertSummary {
   level: RiskAlertLevel;
   label: string;
+  riskScore: number;
+  topHotspotAverage: number;
   reasons: string[];
   action: string;
   badgeClassName: string;
@@ -52,32 +54,59 @@ function finiteNumber(value: number | undefined, fallback: number): number {
   return Number.isFinite(value) ? Number(value) : fallback;
 }
 
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(value, 1));
+}
+
+function average(values: number[]): number {
+  if (values.length === 0) {
+    return 0;
+  }
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
 function buildRiskAlert(
   kpiSnapshot: KpiSnapshot | null | undefined,
   heatmap: SpatialHeatmapCell[],
   trafficContext: TrafficContextState,
 ): RiskAlertSummary {
-  const pressureScore = finiteNumber(kpiSnapshot?.pressure_score, trafficContext.congestion_index / 10);
+  const pressureScore = clamp01(finiteNumber(kpiSnapshot?.pressure_score, trafficContext.congestion_index / 10));
   const avgSpeed = finiteNumber(kpiSnapshot?.avg_speed_kmh, trafficContext.avg_speed_kmh);
   const incidentCount = finiteNumber(trafficContext.incident_count, 0);
-  const maxHotspotScore = heatmap.reduce((maxScore, cell) => Math.max(maxScore, cell.hotspot_score), 0);
+  const congestionStress = clamp01(trafficContext.congestion_index / 10);
+  const speedStress = clamp01((32 - avgSpeed) / 18);
+  const incidentStress = clamp01(incidentCount / 3);
+  const topHotspotScores = heatmap
+    .map((cell) => cell.hotspot_score)
+    .sort((left, right) => right - left)
+    .slice(0, 5);
+  const topHotspotAverage = average(topHotspotScores);
+  const hotspotStress = clamp01((topHotspotAverage - 0.9) / 0.7);
+  const riskScore = clamp01(
+    0.42 * pressureScore
+      + 0.22 * congestionStress
+      + 0.18 * speedStress
+      + 0.10 * incidentStress
+      + 0.08 * hotspotStress,
+  );
 
   const reasons: string[] = [];
   let level: RiskAlertLevel = "normal";
 
-  if (pressureScore >= 0.78 || maxHotspotScore >= 1.4 || avgSpeed < 18 || incidentCount >= 3) {
+  if (riskScore >= 0.72 || (pressureScore >= 0.78 && avgSpeed < 18) || incidentCount >= 4) {
     level = "critical";
-  } else if (pressureScore >= 0.62 || maxHotspotScore >= 1.15 || avgSpeed < 24 || incidentCount >= 2) {
+  } else if (riskScore >= 0.56) {
     level = "warning";
-  } else if (pressureScore >= 0.45 || maxHotspotScore >= 0.95 || avgSpeed < 30 || incidentCount >= 1) {
+  } else if (riskScore >= 0.38) {
     level = "watch";
   }
 
-  if (pressureScore >= 0.45) {
+  reasons.push(`综合风险 ${(riskScore * 100).toFixed(0)}%`);
+  if (pressureScore >= 0.38) {
     reasons.push(`综合压力 ${(pressureScore * 100).toFixed(0)}%`);
   }
-  if (maxHotspotScore >= 0.95) {
-    reasons.push(`最高热点分 ${maxHotspotScore.toFixed(2)}`);
+  if (topHotspotAverage >= 0.95) {
+    reasons.push(`Top5 热点均值 ${topHotspotAverage.toFixed(2)}`);
   }
   if (avgSpeed < 30) {
     reasons.push(`平均车速 ${avgSpeed.toFixed(1)} 公里/小时`);
@@ -85,12 +114,11 @@ function buildRiskAlert(
   if (incidentCount >= 1) {
     reasons.push(`事件数量 ${incidentCount.toFixed(0)} 起`);
   }
-  if (reasons.length === 0) {
-    reasons.push("关键指标处于可控区间");
-  }
 
   return {
     level,
+    riskScore,
+    topHotspotAverage,
     reasons,
     ...LEVEL_CONFIG[level],
   };
@@ -104,8 +132,6 @@ export function RiskAlertPanel({
 }: RiskAlertPanelProps): JSX.Element {
   const alert = buildRiskAlert(kpiSnapshot, heatmap, trafficContext);
   const pressureScore = finiteNumber(kpiSnapshot?.pressure_score, trafficContext.congestion_index / 10);
-  const avgSpeed = finiteNumber(kpiSnapshot?.avg_speed_kmh, trafficContext.avg_speed_kmh);
-  const maxHotspotScore = heatmap.reduce((maxScore, cell) => Math.max(maxScore, cell.hotspot_score), 0);
 
   return (
     <section className="rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm">
@@ -126,16 +152,16 @@ export function RiskAlertPanel({
 
       <div className="mt-3 grid gap-2 sm:grid-cols-3">
         <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
-          <div className="text-xs text-slate-500">综合压力</div>
+          <div className="text-xs text-slate-500">综合风险</div>
+          <div className="mt-1 text-lg font-semibold text-slate-900">{(alert.riskScore * 100).toFixed(0)}%</div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
+          <div className="text-xs text-slate-500">场景压力</div>
           <div className="mt-1 text-lg font-semibold text-slate-900">{(pressureScore * 100).toFixed(0)}%</div>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
-          <div className="text-xs text-slate-500">最高热点</div>
-          <div className="mt-1 text-lg font-semibold text-slate-900">{maxHotspotScore.toFixed(2)}</div>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
-          <div className="text-xs text-slate-500">平均车速</div>
-          <div className="mt-1 text-lg font-semibold text-slate-900">{avgSpeed.toFixed(1)}</div>
+          <div className="text-xs text-slate-500">热点均值</div>
+          <div className="mt-1 text-lg font-semibold text-slate-900">{alert.topHotspotAverage.toFixed(2)}</div>
         </div>
       </div>
 
