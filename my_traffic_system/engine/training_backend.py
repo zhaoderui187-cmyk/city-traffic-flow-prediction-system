@@ -44,7 +44,6 @@ def load_model_instance(config, data_feature: Dict[str, Any]):
 
     candidate_dirs = [
         REPO_ROOT / "libcity" / "model" / "traffic_flow_prediction",
-        REPO_ROOT / "libcity" / "model" / "traffic_speed_prediction",
     ]
 
     for candidate_dir in candidate_dirs:

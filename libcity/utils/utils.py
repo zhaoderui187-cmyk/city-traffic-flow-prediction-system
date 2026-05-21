@@ -76,56 +76,10 @@ def get_model(config, data_feature):
     Returns:
         AbstractModel: the loaded model
     """
-    if config['task'] == 'traj_loc_pred':
+    if config['task'] == 'traffic_state_pred':
         try:
             model_class = _load_class_from_candidate_dirs(
-                [LIBCITY_ROOT / 'model' / 'trajectory_loc_prediction'],
-                config['model'],
-                'libcity_dynamic_model'
-            )
-            return model_class(config, data_feature)
-        except AttributeError:
-            raise AttributeError('model is not found')
-    elif config['task'] == 'traffic_state_pred':
-        try:
-            model_class = _load_class_from_candidate_dirs(
-                [
-                    LIBCITY_ROOT / 'model' / 'traffic_flow_prediction',
-                    LIBCITY_ROOT / 'model' / 'traffic_speed_prediction',
-                    LIBCITY_ROOT / 'model' / 'traffic_demand_prediction',
-                    LIBCITY_ROOT / 'model' / 'traffic_od_prediction',
-                    LIBCITY_ROOT / 'model' / 'traffic_accident_prediction',
-                ],
-                config['model'],
-                'libcity_dynamic_model'
-            )
-            return model_class(config, data_feature)
-        except AttributeError:
-            raise AttributeError('model is not found')
-    elif config['task'] == 'map_matching':
-        try:
-            model_class = _load_class_from_candidate_dirs(
-                [LIBCITY_ROOT / 'model' / 'map_matching'],
-                config['model'],
-                'libcity_dynamic_model'
-            )
-            return model_class(config, data_feature)
-        except AttributeError:
-            raise AttributeError('model is not found')
-    elif config['task'] == 'road_representation':
-        try:
-            model_class = _load_class_from_candidate_dirs(
-                [LIBCITY_ROOT / 'model' / 'road_representation'],
-                config['model'],
-                'libcity_dynamic_model'
-            )
-            return model_class(config, data_feature)
-        except AttributeError:
-            raise AttributeError('model is not found')
-    elif config['task'] == 'eta':
-        try:
-            model_class = _load_class_from_candidate_dirs(
-                [LIBCITY_ROOT / 'model' / 'eta'],
+                [LIBCITY_ROOT / 'model' / 'traffic_flow_prediction'],
                 config['model'],
                 'libcity_dynamic_model'
             )
