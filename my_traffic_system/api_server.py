@@ -45,7 +45,7 @@ if not LOGGER.handlers:
 SUPPORTED_MODELS = {"AGCRN"}
 PERSISTENT_MODELS = {"AGCRN"}
 DEFAULT_PERSISTENT_DATASET = "PEMSD4"
-DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-pro"
 DEFAULT_DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
 DEFAULT_QWEN_MODEL = "qwen-plus"
 DEFAULT_QWEN_API_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
