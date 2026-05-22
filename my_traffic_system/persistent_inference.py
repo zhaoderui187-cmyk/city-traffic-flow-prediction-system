@@ -1,3 +1,19 @@
+"""
+持久化推理引擎模块。
+
+本模块提供 PersistentInferenceEngine 类，在首次请求时加载 PyTorch 模型和数据集，
+后续请求直接复用已加载的模型和测试数据，避免重复初始化开销。
+
+核心功能：
+1. 持久化模型推理：支持单步和多步预测，自动进行 scaler 逆变换。
+2. 场景参数注入：根据降雨量、大型活动密度、假期因子等外部条件调整输入窗口。
+3. 交通上下文感知：结合拥堵指数、平均车速、排队长度等指标构建压力评分。
+4. 空间热力图：为每个传感器节点计算注意力分数和热点评分。
+5. KPI 快照：估算每小时车辆数、平均车速、碳排放等关键绩效指标。
+6. 响应缓存：基于请求参数的 JSON 签名实现 LRU 缓存。
+
+PersistentEngineManager 作为引擎管理器，确保同一模型/数据集/权重组合只初始化一次。
+"""
 from __future__ import annotations
 
 import json
@@ -16,10 +32,12 @@ import torch
 from my_traffic_system.engine import Batch, ConfigParser, REPO_ROOT, get_dataset, get_model
 
 
+# 模块级日志记录器
 LOGGER = logging.getLogger("my_traffic_system.persistent_inference")
 
 
 def _normalize_large_event_density(value: float) -> float:
+    """将大型活动密度值规范化到 [0, 1] 范围，支持百分比输入（如 30 表示 30%）。"""
     value = float(value)
     if value > 1.0:
         value = value / 100.0
@@ -27,6 +45,7 @@ def _normalize_large_event_density(value: float) -> float:
 
 
 def _safe_float(value: Any, default: float) -> float:
+    """安全地将任意值转换为浮点数，非有限数或类型错误时返回默认值。"""
     try:
         parsed = float(value)
     except (TypeError, ValueError):
@@ -37,6 +56,7 @@ def _safe_float(value: Any, default: float) -> float:
 
 
 def _safe_int(value: Any, default: int) -> int:
+    """安全地将任意值转换为整数，转换失败时返回默认值。"""
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -44,20 +64,24 @@ def _safe_int(value: Any, default: int) -> int:
 
 
 def _pct_change(current: float, baseline: float) -> float:
+    """计算百分比变化率：(current - baseline) / baseline * 100，baseline 近零时返回 0。"""
     if not np.isfinite(current) or not np.isfinite(baseline) or abs(baseline) < 1e-6:
         return 0.0
     return float((current - baseline) / baseline * 100.0)
 
 
 def _clip01(value: float) -> float:
+    """将值裁剪到 [0, 1] 范围。"""
     return float(np.clip(value, 0.0, 1.0))
 
 
 def _json_signature(payload: Dict[str, Any]) -> str:
+    """生成请求参数的 JSON 签名（排序键名以保证确定性），用作缓存键。"""
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
 
 
 def _resolve_device_from_config(config: ConfigParser) -> torch.device:
+    """从配置中解析 PyTorch 设备（CPU 或 CUDA）。"""
     device = config.get("device", torch.device("cpu"))
     if isinstance(device, torch.device):
         return device
@@ -65,11 +89,13 @@ def _resolve_device_from_config(config: ConfigParser) -> torch.device:
 
 
 def _stringify_timestamp(value: Any) -> str:
+    """将时间戳值格式化为 ISO 8601 字符串（含 Z 后缀）。"""
     text = str(value).replace(" ", "T")
     return text if text.endswith("Z") else f"{text}Z"
 
 
 def _load_time_slots_from_dyna(dataset_name: str) -> List[str]:
+    """从 .dyna 文件中加载去重的时间槽列表，作为数据集时间戳的备用来源。"""
     dyna_path = REPO_ROOT / "raw_data" / dataset_name / f"{dataset_name}.dyna"
     if not dyna_path.exists():
         return []
@@ -80,6 +106,15 @@ def _load_time_slots_from_dyna(dataset_name: str) -> List[str]:
 
 @dataclass(frozen=True)
 class PersistentEngineKey:
+    """
+    持久化引擎的缓存键，用于标识唯一的模型/数据集/权重/配置组合。
+
+    Attributes:
+        model_name: 模型名称
+        dataset_name: 数据集名称
+        weights_path: 权重文件的绝对路径
+        config_signature: 配置覆盖项的 JSON 签名
+    """
     model_name: str
     dataset_name: str
     weights_path: str
@@ -87,6 +122,16 @@ class PersistentEngineKey:
 
 
 class PersistentInferenceEngine:
+    """
+    持久化推理引擎：加载模型和数据集后常驻内存，支持多次推理请求。
+
+    核心特性：
+    - 模型和数据集仅在首次实例化时加载
+    - 基于请求参数的 LRU 响应缓存（最多 96 条）
+    - 线程安全的推理操作
+    - 支持场景参数（降雨、活动、假期）注入
+    - 支持交通上下文（拥堵指数、车速等）调整
+    """
     def __init__(
         self,
         model_name: str,
@@ -95,15 +140,28 @@ class PersistentInferenceEngine:
         merged_overrides: Dict[str, Any],
         load_weights_fn,
     ) -> None:
+        """
+        初始化持久化推理引擎。
+
+        Args:
+            model_name: 模型名称（如 "AGCRN"）
+            dataset_name: 数据集名称（如 "PEMSD4"）
+            weights_path: 模型权重文件路径
+            merged_overrides: 合并后的配置覆盖项
+            load_weights_fn: 权重加载函数，签名为 (model, path) -> str
+        """
         self.model_name = model_name
         self.dataset_name = dataset_name
         self.weights_path = weights_path
         self.merged_overrides = dict(merged_overrides)
         self._load_weights_fn = load_weights_fn
+        # 线程锁，保护推理和缓存操作的线程安全
         self._lock = threading.Lock()
+        # LRU 响应缓存，键为请求参数的 JSON 签名
         self._response_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
-        self._cache_limit = 96
+        self._cache_limit = 96  # 缓存最大条目数
 
+        # 初始化配置、数据集、模型和权重
         self.config = self._build_config()
         self.dataset = get_dataset(self.config)
         self.dataset.get_data()
@@ -114,18 +172,23 @@ class PersistentInferenceEngine:
         self.model.to(self.device)
         self.model.eval()
 
+        # 从配置和数据特征中提取关键参数
         self.input_window = int(self.config.get("input_window", 12))
         self.output_window = int(self.config.get("output_window", 12))
         self.output_dim = int(self.data_feature.get("output_dim", 1))
         self.num_nodes = int(self.data_feature.get("num_nodes", 0))
         self.scaler = self.data_feature.get("scaler")
+        # 传感器节点 ID 列表
         self.geo_ids = list(getattr(self.dataset, "geo_ids", list(range(self.num_nodes))))
+        # 数据集时间槽列表（ISO 8601 格式）
         self.time_slots = [
             _stringify_timestamp(item) for item in list(getattr(self.dataset, "timesolts", []))
         ]
+        # 若数据集未提供时间槽，从 .dyna 文件加载
         if not self.time_slots:
             self.time_slots = _load_time_slots_from_dyna(self.dataset_name)
 
+        # 加载数据集缓存文件中的测试集数据
         cache_file = Path(getattr(self.dataset, "cache_file_name"))
         if not cache_file.exists():
             raise FileNotFoundError(f"Dataset cache file was not generated: {cache_file}")
@@ -134,12 +197,15 @@ class PersistentInferenceEngine:
             self.x_test = cached["x_test"].astype(np.float32)
             self.y_test = cached["y_test"].astype(np.float32)
 
+        # 计算测试集在完整时间序列中的起始索引偏移
         total_samples = max(0, len(self.time_slots) - self.input_window - self.output_window + 1)
         self.test_start_index = max(0, total_samples - len(self.x_test))
 
+        # 获取邻接矩阵并构建节点敏感度系数
         adj_mx = self.data_feature.get("adj_mx")
         self.adj_mx = np.asarray(adj_mx if adj_mx is not None else [], dtype=np.float32)
         self.node_sensitivity = self._build_node_sensitivity(self.adj_mx)
+        # 网格列数，用于将节点排列为二维热力图
         self.grid_cols = int(math.ceil(math.sqrt(max(self.num_nodes, 1))))
 
         LOGGER.info(
@@ -152,6 +218,7 @@ class PersistentInferenceEngine:
         )
 
     def _build_config(self) -> ConfigParser:
+        """构建推理配置，强制设置 batch_size=1、不训练、不保存模型。"""
         other_args = dict(self.merged_overrides)
         other_args["cache_dataset"] = True
         other_args["batch_size"] = 1
@@ -170,6 +237,18 @@ class PersistentInferenceEngine:
         )
 
     def _build_node_sensitivity(self, adj_mx: np.ndarray) -> np.ndarray:
+        """
+        构建节点敏感度系数数组。
+
+        基于邻接矩阵的节点度数和空间位置的正弦/余弦偏置，为每个节点
+        生成一个 [0.45, 1.25] 范围的敏感度系数，用于场景参数注入时的
+        节点差异化调整。
+
+        Args:
+            adj_mx: 邻接矩阵
+        Returns:
+            形状为 (num_nodes,) 的敏感度系数数组
+        """
         if adj_mx.size == 0:
             return np.ones((self.num_nodes,), dtype=np.float32)
 
@@ -191,6 +270,7 @@ class PersistentInferenceEngine:
         return np.clip(node_sensitivity.astype(np.float32), 0.45, 1.25)
 
     def _cache_lookup(self, cache_key: str) -> Optional[Dict[str, Any]]:
+        """从 LRU 缓存中查找响应，命中时将条目移到末尾（最近使用）。"""
         cached = self._response_cache.get(cache_key)
         if cached is None:
             return None
@@ -198,18 +278,21 @@ class PersistentInferenceEngine:
         return json.loads(json.dumps(cached))
 
     def _cache_store(self, cache_key: str, response: Dict[str, Any]) -> None:
+        """将响应存入 LRU 缓存，超出容量时淘汰最久未使用的条目。"""
         self._response_cache[cache_key] = json.loads(json.dumps(response))
         self._response_cache.move_to_end(cache_key)
         while len(self._response_cache) > self._cache_limit:
             self._response_cache.popitem(last=False)
 
     def _select_sample_index(self, sample_offset: int) -> int:
+        """根据偏移量选择测试集样本索引，偏移 0 表示最后一个样本（最新的数据）。"""
         if len(self.x_test) == 0:
             raise ValueError("PEMSD4 test split is empty.")
         normalized = max(0, min(int(sample_offset), len(self.x_test) - 1))
         return len(self.x_test) - 1 - normalized
 
     def _slice_timestamps(self, sample_index: int) -> Tuple[List[str], List[str]]:
+        """根据样本索引切分输入窗口和预测窗口的时间戳列表。"""
         start_index = self.test_start_index + sample_index
         input_times = self.time_slots[start_index:start_index + self.input_window]
         output_times = self.time_slots[
@@ -222,6 +305,18 @@ class PersistentInferenceEngine:
         scenario_params: Dict[str, Any],
         traffic_context: Dict[str, Any],
     ) -> Dict[str, float]:
+        """
+        构建场景压力画像。
+
+        综合外部场景参数（降雨、活动、假期）和交通上下文指标（拥堵指数、
+        车速、排队长度、饱和度、事故数），计算各维度的归一化值和综合压力评分。
+
+        Args:
+            scenario_params: 外部场景参数
+            traffic_context: 交通上下文指标
+        Returns:
+            包含所有归一化指标和 pressure_score、peak_bias 的字典
+        """
         rainfall_mm = float(np.clip(_safe_float(scenario_params.get("rainfall_mm", 0.0), 0.0), 0.0, 100.0))
         large_event_density = _normalize_large_event_density(scenario_params.get("large_event_density", 0.0))
         holiday_factor = _clip01(_safe_float(
@@ -230,7 +325,7 @@ class PersistentInferenceEngine:
         ))
 
         congestion_index = float(np.clip(_safe_float(traffic_context.get("congestion_index", 6.0), 6.0), 0.0, 10.0))
-        avg_speed_kmh = float(np.clip(_safe_float(traffic_context.get("avg_speed_kmh", 26.0), 26.0), 5.0, 80.0))
+        avg_speed_kmh = float(np.clip(_safe_float(traffic_context.get("avg_speed_kmh", 26.0), 26.0), 5.0, 250.0))
         queue_length = float(np.clip(_safe_float(traffic_context.get("queue_length", 150.0), 150.0), 0.0, 800.0))
         intersection_saturation = float(
             np.clip(_safe_float(traffic_context.get("intersection_saturation", 1.0), 1.0), 0.6, 2.0)
@@ -285,6 +380,18 @@ class PersistentInferenceEngine:
         x_raw: np.ndarray,
         scenario_profile: Dict[str, float],
     ) -> np.ndarray:
+        """
+        根据场景画像调整输入窗口数据（在线注入）。
+
+        使用时间渐变系数和节点敏感度，对原始输入窗口施加乘法因子，
+        模拟外部场景对交通流量的影响。
+
+        Args:
+            x_raw: 原始输入窗口数据，形状为 (time_steps, num_nodes, features)
+            scenario_profile: 场景画像字典
+        Returns:
+            调整后的输入窗口数据
+        """
         time_steps = x_raw.shape[0]
         temporal_ramp = np.linspace(0.92, 1.10, time_steps, dtype=np.float32).reshape(time_steps, 1, 1)
         node_pattern = self.node_sensitivity.reshape(1, self.num_nodes, 1)
@@ -313,6 +420,11 @@ class PersistentInferenceEngine:
         return online_window.astype(np.float32)
 
     def _make_batch(self, x_raw: np.ndarray, y_raw: np.ndarray) -> Batch:
+        """
+        将原始输入/输出数据转换为模型所需的 Batch 对象。
+
+        先对 output_dim 维度进行 scaler 标准化，再转换为张量并移到目标设备。
+        """
         scaled_x = x_raw.copy()
         scaled_y = y_raw.copy()
         scaled_x[..., :self.output_dim] = self.scaler.transform(scaled_x[..., :self.output_dim])
@@ -324,6 +436,7 @@ class PersistentInferenceEngine:
         return batch
 
     def _predict(self, batch: Batch) -> np.ndarray:
+        """执行模型推理，返回逆标准化后的预测结果（NumPy 数组）。"""
         with torch.no_grad():
             prediction = self.model.predict(batch)
             prediction = prediction[..., :self.output_dim]
@@ -340,6 +453,26 @@ class PersistentInferenceEngine:
         predicted_future: np.ndarray,
         scenario_profile: Dict[str, float],
     ) -> List[Dict[str, Any]]:
+        """
+        构建空间热力图数据。
+
+        为每个传感器节点计算：
+        - observed_flow: 最新观测流量
+        - actual_flow: 实际未来平均流量
+        - predicted_flow: 预测平均流量
+        - delta_flow: 预测与实际的偏差
+        - pressure: 压力系数（预测值相对于基准的比值）
+        - attention_score: 注意力分数（基于偏差和节点敏感度）
+        - hotspot_score: 热点评分（压力与注意力的加权组合）
+
+        Args:
+            observed_window: 输入窗口数据
+            actual_future: 实际未来数据
+            predicted_future: 预测未来数据
+            scenario_profile: 场景画像
+        Returns:
+            每个节点的热力图数据字典列表
+        """
         observed_latest = observed_window[-1, :, 0]
         actual_mean = actual_future[:, :, 0].mean(axis=0)
         predicted_mean = predicted_future.mean(axis=0) if predicted_future.ndim == 2 else predicted_future[:, 0]
@@ -379,6 +512,23 @@ class PersistentInferenceEngine:
         predicted_future: np.ndarray,
         scenario_profile: Dict[str, float],
     ) -> Dict[str, Any]:
+        """
+        构建 KPI（关键绩效指标）快照。
+
+        估算指标包括：
+        - veh_per_hour: 每小时车辆数
+        - avg_speed_kmh: 平均车速（受压力和饱和度影响）
+        - carbon_emission_kg_per_h: 每小时碳排放量
+        - yoy_rate: 同比变化率（预测 vs 实际）
+        - mom_rate: 环比变化率（当前预测 vs 上一步预测）
+
+        Args:
+            actual_future: 实际未来数据
+            predicted_future: 预测未来数据
+            scenario_profile: 场景画像
+        Returns:
+            KPI 指标字典
+        """
         actual_node_series = actual_future[:, :, 0]
         predicted_node_series = predicted_future if predicted_future.ndim == 2 else predicted_future[:, :, 0]
 
@@ -419,6 +569,21 @@ class PersistentInferenceEngine:
         horizon_steps: Optional[int] = None,
         single_step: bool = False,
     ) -> Dict[str, Any]:
+        """
+        执行预测推理的主入口方法。
+
+        流程：缓存查找 -> 场景画像构建 -> 输入窗口调整 -> 模型推理 ->
+        热力图构建 -> KPI 计算 -> 缓存存储 -> 返回结果。
+
+        Args:
+            scenario_params: 外部场景参数（降雨、活动密度等）
+            traffic_context: 交通上下文指标（拥堵指数、车速等）
+            sample_offset: 测试集样本偏移（0 = 最新样本）
+            horizon_steps: 预测步数（None = 使用模型默认值）
+            single_step: 是否仅返回单步预测
+        Returns:
+            包含预测结果、时间戳、KPI、热力图等的完整响应字典
+        """
         scenario_params = dict(scenario_params or {})
         traffic_context = dict(traffic_context or {})
         cache_key = _json_signature(
@@ -430,17 +595,20 @@ class PersistentInferenceEngine:
                 "single_step": single_step,
             }
         )
+        # 第一层缓存查找（无锁快速路径）
         cached = self._cache_lookup(cache_key)
         if cached is not None:
             cached["cache_hit"] = True
             return cached
 
         with self._lock:
+            # 第二层缓存查找（加锁后再次检查，避免并发重复计算）
             cached = self._cache_lookup(cache_key)
             if cached is not None:
                 cached["cache_hit"] = True
                 return cached
 
+            # 从测试集中选取样本并复制（避免修改原始数据）
             sample_index = self._select_sample_index(sample_offset)
             x_raw = self.x_test[sample_index].copy()
             y_raw = self.y_test[sample_index].copy()
@@ -499,7 +667,14 @@ class PersistentInferenceEngine:
 
 
 class PersistentEngineManager:
+    """
+    持久化推理引擎管理器。
+
+    维护一个引擎实例池，确保同一模型/数据集/权重/配置组合只创建一次引擎实例。
+    线程安全。
+    """
     def __init__(self) -> None:
+        """初始化引擎管理器，创建空的引擎池和线程锁。"""
         self._engines: Dict[PersistentEngineKey, PersistentInferenceEngine] = {}
         self._lock = threading.Lock()
 
@@ -511,6 +686,20 @@ class PersistentEngineManager:
         merged_overrides: Dict[str, Any],
         load_weights_fn,
     ) -> PersistentInferenceEngine:
+        """
+        获取或创建持久化推理引擎实例。
+
+        若引擎池中已存在匹配的引擎则直接返回，否则创建新实例并缓存。
+
+        Args:
+            model_name: 模型名称
+            dataset_name: 数据集名称
+            weights_path: 权重文件路径
+            merged_overrides: 配置覆盖项
+            load_weights_fn: 权重加载函数
+        Returns:
+            PersistentInferenceEngine 实例
+        """
         engine_key = PersistentEngineKey(
             model_name=model_name,
             dataset_name=dataset_name,

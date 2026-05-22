@@ -1,3 +1,16 @@
+"""
+交通预测与决策分析 API 服务器模块。
+
+本模块基于 FastAPI 构建 Web 服务，为前端客户端提供以下核心能力：
+1. 交通流量预测（/api/predict）：支持持久化引擎模式（AGCRN + PEMSD4）和
+   运行时动态数据集模式，加载 PyTorch 模型权重后进行推理。
+2. LLM 交通指挥决策（/api/llm_decision）：调用 DeepSeek / 通义千问等大语言模型，
+   根据拥堵指标生成交通管控策略、行动方案和优化调整系数；若 LLM 不可用则
+   自动降级为本地模拟决策。
+3. 历史记录查询（/api/history）：返回持久化存储的预测记录、决策记录和服务日志。
+
+配置优先级：环境变量 > local_settings.json 文件 > 代码默认值。
+"""
 from __future__ import annotations
 
 import csv
@@ -35,6 +48,7 @@ from my_traffic_system.persistence import (
 from my_traffic_system.persistent_inference import PersistentEngineManager
 
 
+# 模块级日志记录器
 LOGGER = logging.getLogger("my_traffic_system.api_server")
 if not LOGGER.handlers:
     logging.basicConfig(
@@ -42,22 +56,32 @@ if not LOGGER.handlers:
         format="%(asctime)s - %(levelname)s - %(message)s",
     )
 
+# 当前支持的模型名称集合
 SUPPORTED_MODELS = {"AGCRN"}
+# 使用持久化推理引擎的模型集合（避免每次请求重新加载数据集）
 PERSISTENT_MODELS = {"AGCRN"}
+# 默认使用的持久化数据集
 DEFAULT_PERSISTENT_DATASET = "PEMSD4"
+# DeepSeek 大模型默认配置
 DEFAULT_DEEPSEEK_MODEL = "deepseek-v4-pro"
 DEFAULT_DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
+# 通义千问大模型默认配置
 DEFAULT_QWEN_MODEL = "qwen-plus"
 DEFAULT_QWEN_API_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+# 本地设置文件路径，用于覆盖环境变量
 LOCAL_SETTINGS_PATH = REPO_ROOT / "my_traffic_system" / "local_settings.json"
+# 运行时配置中不允许用户覆盖的保留键名
 RESERVED_CONFIG_KEYS = {"task", "model", "dataset", "saved_model", "train", "exp_id"}
+# 交通指挥响应等级（英文枚举值）
 VALID_COMMAND_LEVELS = {"green", "yellow", "orange", "red"}
+# 响应等级对应的中文标签
 COMMAND_LEVEL_LABELS = {
     "green": "绿色",
     "yellow": "黄色",
     "orange": "橙色",
     "red": "红色",
 }
+# 中文/别名到英文响应等级的映射表
 COMMAND_LEVEL_ALIASES = {
     "绿色": "green",
     "绿": "green",
@@ -72,19 +96,24 @@ COMMAND_LEVEL_ALIASES = {
     "红": "red",
     "最高": "red",
 }
+# 高峰时段英文标识到中文的映射表
 PEAK_PERIOD_LABELS = {
     "morning_peak": "早高峰",
     "evening_peak": "晚高峰",
     "night_window": "夜间时段",
     "flat_period": "平峰时段",
 }
+# 持久化推理引擎管理器（单例，跨请求复用已加载的模型和数据集）
 ENGINE_MANAGER = PersistentEngineManager()
+# 模型评估指标缓存，避免重复读取 CSV 文件
 MODEL_METRICS_CACHE: Dict[str, Optional[Dict[str, Any]]] = {}
+# 本地设置文件的内存缓存及其最后修改时间戳
 LOCAL_SETTINGS_CACHE: Optional[Dict[str, Any]] = None
 LOCAL_SETTINGS_MTIME: Optional[float] = None
 
 
 def _persist_prediction_nonblocking(request: PredictRequest, response: Dict[str, Any]) -> None:
+    """将预测请求和响应持久化到数据库（非阻塞，异常不中断主流程）。"""
     try:
         record_id = record_prediction(request.model_dump(), response)
         response["prediction_record_id"] = record_id
@@ -97,6 +126,7 @@ def _persist_prediction_nonblocking(request: PredictRequest, response: Dict[str,
 
 
 def _persist_decision_nonblocking(request: LLMDecisionRequest, response: Dict[str, Any]) -> None:
+    """将 LLM 决策请求和响应持久化到数据库（非阻塞，异常不中断主流程）。"""
     try:
         record_id = record_decision(request.model_dump(), response)
         response["decision_record_id"] = record_id
@@ -109,6 +139,12 @@ def _persist_decision_nonblocking(request: LLMDecisionRequest, response: Dict[st
 
 
 def _load_local_settings() -> Dict[str, Any]:
+    """
+    加载本地设置文件（local_settings.json）并缓存。
+
+    通过文件修改时间戳判断是否需要重新读取，避免每次请求都解析文件。
+    支持 UTF-8 编码（含 BOM）。
+    """
     global LOCAL_SETTINGS_CACHE, LOCAL_SETTINGS_MTIME
 
     if not LOCAL_SETTINGS_PATH.exists():
@@ -116,6 +152,7 @@ def _load_local_settings() -> Dict[str, Any]:
         LOCAL_SETTINGS_MTIME = None
         return LOCAL_SETTINGS_CACHE
 
+    # 检查文件修改时间，若未变化则直接返回缓存
     current_mtime: Optional[float]
     try:
         current_mtime = LOCAL_SETTINGS_PATH.stat().st_mtime
@@ -146,6 +183,15 @@ def _load_local_settings() -> Dict[str, Any]:
 
 
 def _get_setting(name: str, default: str = "") -> str:
+    """
+    获取配置项的值，优先级：环境变量 > local_settings.json > 默认值。
+
+    Args:
+        name: 配置项名称
+        default: 默认值
+    Returns:
+        配置项的字符串值
+    """
     env_value = os.getenv(name)
     if env_value is not None and env_value.strip():
         return env_value.strip()
@@ -159,12 +205,14 @@ def _get_setting(name: str, default: str = "") -> str:
 
 
 def _reset_local_settings_cache() -> None:
+    """清除本地设置缓存，下次读取时将重新加载文件。"""
     global LOCAL_SETTINGS_CACHE, LOCAL_SETTINGS_MTIME
     LOCAL_SETTINGS_CACHE = None
     LOCAL_SETTINGS_MTIME = None
 
 
 def _get_int_setting(name: str, default: int, *, minimum: int = 1) -> int:
+    """获取整数类型配置项，若解析失败则返回默认值，并确保不小于 minimum。"""
     raw_value = _get_setting(name, str(default)).strip()
     try:
         parsed = int(raw_value)
@@ -175,6 +223,7 @@ def _get_int_setting(name: str, default: int, *, minimum: int = 1) -> int:
 
 
 def _parse_cors_origins() -> List[str]:
+    """解析 CORS 跨域来源列表，从环境变量 MY_TRAFFIC_CORS_ORIGINS 读取，支持逗号分隔。"""
     raw = os.getenv("MY_TRAFFIC_CORS_ORIGINS", "*").strip()
     if not raw:
         return ["*"]
@@ -184,6 +233,23 @@ def _parse_cors_origins() -> List[str]:
 
 
 class PredictRequest(BaseModel):
+    """
+    交通流量预测请求的数据模型。
+
+    Attributes:
+        model_name: 模型名称，当前仅支持 "AGCRN"
+        weights_path: 模型权重文件路径
+        config_json_path: 可选的配置文件路径，用于覆盖默认参数
+        generator_params: 交通数据生成器参数（用于运行时数据集模式）
+        traffic_context: 交通上下文信息（如拥堵指数、平均车速等）
+        runtime_overrides: 运行时配置覆盖项
+        dataset_name: 数据集名称，默认 "PEMSD4"
+        sample_offset: 测试集样本偏移量，0 表示最后一个样本
+        runtime_dataset_name: 自定义运行时数据集名称
+        horizon_steps: 预测步数（None 则使用模型默认值）
+        single_step: 是否仅返回单步预测结果
+        keep_runtime_dataset: 是否保留运行时生成的数据集文件
+    """
     model_name: str = "AGCRN"
     weights_path: str
     config_json_path: Optional[str] = None
@@ -199,18 +265,29 @@ class PredictRequest(BaseModel):
 
 
 class LLMDecisionRequest(BaseModel):
+    """
+    LLM 交通指挥决策请求的数据模型。
+
+    Attributes:
+        congestion_metrics: 拥堵指标字典（如 congestion_index、avg_speed_kmh 等）
+        predicted_series: 可选的预测流量序列，用于计算优化曲线
+        horizon_steps: 预测步数，若不指定则从 predicted_series 推断
+        include_prompt_preview: 是否在响应中包含发送给 LLM 的提示词
+    """
     congestion_metrics: Dict[str, Any] = Field(default_factory=dict)
     predicted_series: Optional[Any] = None
     horizon_steps: Optional[int] = None
     include_prompt_preview: bool = False
 
 
+# 创建 FastAPI 应用实例
 app = FastAPI(
     title="My Traffic System API",
     version="0.1.0",
     description="Provide traffic flow prediction and decision analysis services for frontend clients.",
 )
 
+# 配置 CORS 中间件，允许跨域请求
 _cors_origins = _parse_cors_origins()
 app.add_middleware(
     CORSMiddleware,
@@ -222,6 +299,7 @@ app.add_middleware(
 
 
 def _resolve_user_path(path_str: str) -> Path:
+    """将用户提供的路径字符串解析为绝对路径，相对路径基于仓库根目录。"""
     path = Path(path_str)
     if not path.is_absolute():
         path = REPO_ROOT / path
@@ -229,6 +307,7 @@ def _resolve_user_path(path_str: str) -> Path:
 
 
 def _flatten_config(config_data: Dict[str, Any]) -> Dict[str, Any]:
+    """将嵌套的配置字典展平为一级结构，去除保留键并将 info 子字典合并。"""
     flattened: Dict[str, Any] = {}
     for key, value in config_data.items():
         if key in RESERVED_CONFIG_KEYS:
@@ -243,6 +322,7 @@ def _flatten_config(config_data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _load_optional_config_json(config_json_path: Optional[str]) -> Dict[str, Any]:
+    """加载可选的 JSON 配置文件，若路径为 None 则返回空字典。"""
     if not config_json_path:
         return {}
     config_path = _resolve_user_path(config_json_path)
@@ -258,6 +338,7 @@ def _load_optional_config_json(config_json_path: Optional[str]) -> Dict[str, Any
 
 
 def _build_runtime_dataset_name(request: PredictRequest) -> str:
+    """构建运行时数据集名称：优先使用用户指定名称，否则自动生成带随机后缀的名称。"""
     if request.runtime_dataset_name:
         return request.runtime_dataset_name.strip()
     token = uuid4().hex[:8].upper()
@@ -265,6 +346,7 @@ def _build_runtime_dataset_name(request: PredictRequest) -> str:
 
 
 def _normalize_model_name(model_name: str) -> str:
+    """将模型名称转为大写并验证是否在支持列表中，不支持则抛出 400 异常。"""
     name = model_name.strip().upper()
     if name not in SUPPORTED_MODELS:
         raise HTTPException(
@@ -275,6 +357,7 @@ def _normalize_model_name(model_name: str) -> str:
 
 
 def _safe_metric_float(value: Any) -> Optional[float]:
+    """安全地将值转换为浮点数，非有限数（NaN/Inf）或类型错误时返回 None。"""
     try:
         parsed = float(value)
     except (TypeError, ValueError):
@@ -285,6 +368,14 @@ def _safe_metric_float(value: Any) -> Optional[float]:
 
 
 def _find_evaluation_csv(model_name: str, dataset_name: str, weights_path: Path) -> Optional[Path]:
+    """
+    查找模型评估结果的 CSV 文件。
+
+    搜索策略：
+    1. 先在权重文件同目录下查找 .json 配置快照，提取 exp_id 后在缓存目录中定位
+    2. 按文件名模式匹配 {model}_{dataset}.csv
+    3. 在运行时缓存和遗留缓存两个目录中搜索
+    """
     candidate_paths: List[Path] = []
 
     config_snapshot_path = weights_path.with_suffix(".json")
@@ -318,6 +409,17 @@ def _find_evaluation_csv(model_name: str, dataset_name: str, weights_path: Path)
 
 
 def _build_model_metrics_summary(rows: List[Dict[str, str]], source_csv: Path) -> Optional[Dict[str, Any]]:
+    """
+    从评估 CSV 行数据构建模型指标摘要。
+
+    计算各指标（MAE、RMSE、MAPE、R2、EVAR）的平均值和最后一个预测步的值。
+
+    Args:
+        rows: CSV 文件的所有行（每行一个预测步的指标）
+        source_csv: CSV 文件路径，用于记录来源
+    Returns:
+        包含平均指标和最终步指标的字典
+    """
     if not rows:
         return None
 
@@ -352,6 +454,7 @@ def _build_model_metrics_summary(rows: List[Dict[str, str]], source_csv: Path) -
 
 
 def _load_model_metrics(model_name: str, dataset_name: str, weights_path: Path) -> Optional[Dict[str, Any]]:
+    """加载模型评估指标（带缓存），返回指标摘要字典或 None。"""
     cache_key = f"{model_name}|{dataset_name}|{weights_path.resolve()}"
     if cache_key in MODEL_METRICS_CACHE:
         return MODEL_METRICS_CACHE[cache_key]
@@ -378,6 +481,16 @@ def _export_runtime_dataset(
     merged_overrides: Dict[str, Any],
     generator_params: Dict[str, Any],
 ) -> Dict[str, Any]:
+    """
+    使用 TrafficGenerator 生成合成交通数据集并导出为标准文件格式。
+
+    Args:
+        runtime_dataset_name: 运行时数据集名称
+        merged_overrides: 合并后的配置覆盖项
+        generator_params: 数据生成器参数
+    Returns:
+        包含 generator、generated 数据和导出路径的字典
+    """
     try:
         generator = TrafficGenerator(**generator_params)
     except TypeError as exc:
@@ -410,6 +523,7 @@ def _export_runtime_dataset(
 
 
 def _build_runtime_args(merged_overrides: Dict[str, Any]) -> Dict[str, Any]:
+    """构建运行时推理所需的配置参数，强制设置 batch_size=1 且不缓存数据集。"""
     other_args = dict(merged_overrides)
     other_args["gpu"] = bool(other_args.get("gpu", False))
     other_args["cache_dataset"] = False
@@ -420,6 +534,11 @@ def _build_runtime_args(merged_overrides: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _candidate_state_dict_variants(state_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """
+    生成 state_dict 的多个变体，尝试去除不同前缀（module.、model.、module.model.）。
+
+    用于兼容不同训练框架保存的权重格式。
+    """
     variants = [state_dict]
     if all(isinstance(key, str) for key in state_dict.keys()):
         if any(key.startswith("module.") for key in state_dict.keys()):
@@ -432,6 +551,12 @@ def _candidate_state_dict_variants(state_dict: Dict[str, Any]) -> List[Dict[str,
 
 
 def _extract_state_dict_from_checkpoint(checkpoint: Any) -> List[Dict[str, Any]]:
+    """
+    从 checkpoint 中提取 state_dict 字典。
+
+    支持多种 checkpoint 格式：元组/列表、包含 model_state_dict 键的字典、
+    以及直接是 state_dict 的字典。
+    """
     candidates: List[Dict[str, Any]] = []
     if isinstance(checkpoint, (list, tuple)) and checkpoint:
         if isinstance(checkpoint[0], dict):
@@ -447,6 +572,19 @@ def _extract_state_dict_from_checkpoint(checkpoint: Any) -> List[Dict[str, Any]]
 
 
 def _load_weights(model: torch.nn.Module, weights_path: Path, strict: bool = True) -> str:
+    """
+    将权重文件加载到 PyTorch 模型中。
+
+    尝试多种 checkpoint 格式和 key 前缀变体，直到成功匹配。
+    若全部失败则抛出 400 异常。
+
+    Args:
+        model: 目标 PyTorch 模型
+        weights_path: 权重文件路径
+        strict: 是否严格匹配 state_dict 键名
+    Returns:
+        权重文件格式标识（如 ".pt"、"state_dict"）
+    """
     if not weights_path.exists():
         raise HTTPException(status_code=404, detail=f"Weights file not found: {weights_path}")
 
@@ -481,6 +619,7 @@ def _load_weights(model: torch.nn.Module, weights_path: Path, strict: bool = Tru
 
 
 def _get_last_batch(test_dataloader: Any) -> Any:
+    """获取测试数据加载器的最后一个 batch（遍历整个迭代器）。"""
     last_batch = None
     for batch in test_dataloader:
         last_batch = batch
@@ -496,6 +635,7 @@ def _get_last_batch(test_dataloader: Any) -> Any:
 
 
 def _predict_tensor(model_name: str, model: torch.nn.Module, batch: Any) -> torch.Tensor:
+    """执行模型推理，返回预测张量。DCRNN 需要额外传入 teacher forcing 参数。"""
     with torch.no_grad():
         model.eval()
         if model_name == "DCRNN":
@@ -504,22 +644,26 @@ def _predict_tensor(model_name: str, model: torch.nn.Module, batch: Any) -> torc
 
 
 def _prediction_timestamps(generated: Dict[str, Any], output_window: int, slice_steps: int) -> List[str]:
+    """从生成数据的时间索引中提取预测步的时间戳列表（ISO 8601 格式）。"""
     timestamps = generated["timestamps"][-output_window:]
     sliced = timestamps[:slice_steps]
     return [ts.strftime("%Y-%m-%dT%H:%M:%SZ") for ts in sliced]
 
 
 def _input_window_timestamps(generated: Dict[str, Any], input_window: int, output_window: int) -> List[str]:
+    """从生成数据的时间索引中提取输入窗口的时间戳列表。"""
     timestamps = generated["timestamps"][-(input_window + output_window): -output_window]
     return [ts.strftime("%Y-%m-%dT%H:%M:%SZ") for ts in timestamps]
 
 
 def _cleanup_runtime_dataset(dataset_dir: Path) -> None:
+    """清理运行时生成的数据集目录。"""
     if dataset_dir.exists():
         shutil.rmtree(dataset_dir, ignore_errors=True)
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
+    """安全地将任意值转换为浮点数，转换失败时返回默认值。"""
     try:
         if value is None:
             return default
@@ -529,6 +673,7 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
 
 
 def _infer_horizon_steps(request: LLMDecisionRequest) -> int:
+    """从请求中推断预测步数：优先从 predicted_series 形状推断，其次使用 horizon_steps 参数。"""
     if request.predicted_series is not None:
         array = np.asarray(request.predicted_series, dtype=float)
         if array.ndim >= 1 and array.shape[0] > 0:
@@ -539,11 +684,13 @@ def _infer_horizon_steps(request: LLMDecisionRequest) -> int:
 
 
 def _peak_period_label(value: Any) -> str:
+    """将高峰时段标识转换为中文标签。"""
     raw_value = str(value or "当前时段").strip()
     return PEAK_PERIOD_LABELS.get(raw_value, raw_value or "当前时段")
 
 
 def _localize_congestion_metrics(congestion_metrics: Dict[str, Any]) -> Dict[str, Any]:
+    """将拥堵指标中的英文字段本地化为中文（如高峰时段标签）。"""
     localized_metrics = dict(congestion_metrics)
     if "peak_period" in localized_metrics:
         localized_metrics["peak_period"] = _peak_period_label(localized_metrics.get("peak_period"))
@@ -554,6 +701,18 @@ def _build_traffic_commander_prompt(
     congestion_metrics: Dict[str, Any],
     horizon_steps: int,
 ) -> Dict[str, str]:
+    """
+    构建发送给 LLM 的交通指挥调度提示词。
+
+    包含系统提示（角色定义和输出格式要求）和用户提示（当前拥堵指标）。
+    要求 LLM 返回严格的 JSON 格式，包含 command_level、strategy_summary 等字段。
+
+    Args:
+        congestion_metrics: 当前拥堵指标字典
+        horizon_steps: 预测步数，决定 optimized_adjustments 数组长度
+    Returns:
+        包含 system_prompt 和 user_prompt 的字典
+    """
     system_prompt = (
         "你是城市交通指挥调度专家。"
         "请根据短时拥堵指标，生成谨慎、可执行的交通疏导方案。"
@@ -583,6 +742,12 @@ def _build_traffic_commander_prompt(
 
 
 def _estimate_congestion_score(congestion_metrics: Dict[str, Any]) -> float:
+    """
+    根据拥堵指标估算综合拥堵评分（0-100 分）。
+
+    综合考虑拥堵指数、平均车速、排队长度、交叉口饱和度、
+    事故数量和延误指数，按加权公式计算。
+    """
     congestion_index = _safe_float(congestion_metrics.get("congestion_index"), 0.0)
     avg_speed_kmh = _safe_float(congestion_metrics.get("avg_speed_kmh"), 35.0)
     queue_length = _safe_float(congestion_metrics.get("queue_length"), 0.0)
@@ -609,6 +774,7 @@ def _estimate_congestion_score(congestion_metrics: Dict[str, Any]) -> float:
 
 
 def _command_level_from_score(score: float) -> str:
+    """根据拥堵评分确定响应等级：>=75 红色，>=55 橙色，>=35 黄色，其余绿色。"""
     if score >= 75.0:
         return "red"
     if score >= 55.0:
@@ -619,6 +785,11 @@ def _command_level_from_score(score: float) -> str:
 
 
 def _normalize_command_level(value: Any, score: Optional[float] = None) -> str:
+    """
+    将响应等级值规范化为标准英文枚举。
+
+    支持英文原始值、中文别名和自动降级（根据评分推断）。
+    """
     command_level = str(value or "").strip().lower()
     if command_level in VALID_COMMAND_LEVELS:
         return command_level
@@ -633,11 +804,18 @@ def _normalize_command_level(value: Any, score: Optional[float] = None) -> str:
 
 
 def _command_level_label(command_level: Any) -> str:
+    """将响应等级转换为中文标签。"""
     normalized = _normalize_command_level(command_level)
     return COMMAND_LEVEL_LABELS.get(normalized, "黄色")
 
 
 def _build_adjustments(score: float, horizon_steps: int) -> List[float]:
+    """
+    根据拥堵评分生成预测曲线的削减系数序列。
+
+    拥堵越严重，削减系数越低（即对流量的削减越大）。
+    系数从起始值线性递减到终止值，长度等于 horizon_steps。
+    """
     if score >= 75.0:
         start, end = 0.86, 0.80
     elif score >= 55.0:
@@ -656,6 +834,11 @@ def _mock_traffic_commander_decision(
     congestion_metrics: Dict[str, Any],
     horizon_steps: int,
 ) -> Dict[str, Any]:
+    """
+    生成本地模拟的交通指挥决策（LLM 不可用时的容灾方案）。
+
+    根据拥堵指标自动计算响应等级、策略摘要、行动方案、公众引导和风险控制措施。
+    """
     score = _estimate_congestion_score(congestion_metrics)
     command_level = _command_level_from_score(score)
     hotspots = congestion_metrics.get("hotspots") or congestion_metrics.get("hotspot_regions") or []
@@ -710,6 +893,7 @@ def _mock_traffic_commander_decision(
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
+    """读取环境变量并解析为布尔值（1/true/yes/on 均视为 True）。"""
     raw = os.getenv(name)
     if raw is None:
         return default
@@ -717,6 +901,7 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 
 def _mask_secret(secret: str) -> str:
+    """对 API Key 等敏感字符串进行脱敏处理，仅保留前缀和后缀若干字符。"""
     cleaned = secret.strip()
     if not cleaned:
         return "(unset)"
@@ -729,6 +914,7 @@ def _mask_secret(secret: str) -> str:
 
 
 def _strip_markdown_code_fence(text: str) -> str:
+    """去除 LLM 返回文本中的 Markdown 代码围栏标记（```json ... ```）。"""
     cleaned = text.strip()
     if not cleaned.startswith("```"):
         return cleaned
@@ -742,6 +928,7 @@ def _strip_markdown_code_fence(text: str) -> str:
 
 
 def _normalize_string_list(value: Any, fallback: List[str]) -> List[str]:
+    """将值规范化为字符串列表，若为空则返回 fallback。"""
     if isinstance(value, list):
         normalized = [str(item).strip() for item in value if str(item).strip()]
         if normalized:
@@ -752,6 +939,11 @@ def _normalize_string_list(value: Any, fallback: List[str]) -> List[str]:
 
 
 def _normalize_adjustments(adjustments: Any, horizon_steps: int) -> List[float]:
+    """
+    规范化 LLM 返回的调整系数数组。
+
+    将每个值裁剪到 [0.7, 1.0] 范围，不足 horizon_steps 长度时用最后一个值填充。
+    """
     if not isinstance(adjustments, list) or not adjustments:
         raise HTTPException(
             status_code=502,
@@ -775,6 +967,12 @@ def _normalize_adjustments(adjustments: Any, horizon_steps: int) -> List[float]:
 
 
 def _normalize_llm_decision_payload(payload: Any, horizon_steps: int) -> Dict[str, Any]:
+    """
+    规范化 LLM 返回的决策结果。
+
+    处理字符串或字典格式的输入，提取并规范化 command_level、strategy_summary、
+    action_plan、public_guidance、risk_controls 和 optimized_adjustments 等字段。
+    """
     if isinstance(payload, str):
         payload = _strip_markdown_code_fence(payload)
         try:
@@ -830,6 +1028,7 @@ def _normalize_llm_decision_payload(payload: Any, horizon_steps: int) -> Dict[st
 
 
 def _build_llm_request_payload(prompt_package: Dict[str, str], model_name: str) -> Dict[str, Any]:
+    """构建发送给 LLM API 的请求体，包含系统消息和用户消息。"""
     return {
         "model": model_name,
         "messages": [
@@ -850,6 +1049,7 @@ def _build_mock_llm_result(
     is_fallback: bool,
     fallback_reason: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """构建模拟 LLM 调用结果（用于容灾降级或强制模拟模式）。"""
     result = {
         "provider": provider,
         "model": model_name,
@@ -873,6 +1073,23 @@ def _call_llm_provider(
     congestion_metrics: Dict[str, Any],
     horizon_steps: int,
 ) -> Dict[str, Any]:
+    """
+    调用指定的大语言模型提供商 API。
+
+    若调用失败（网络错误、HTTP 错误、JSON 解析错误等），自动降级为本地模拟决策。
+
+    Args:
+        provider_label: 提供商名称（用于日志）
+        api_key: API 密钥
+        model_name: 模型名称
+        api_url: API 端点 URL
+        timeout_seconds: 请求超时时间（秒）
+        prompt_package: 包含 system_prompt 和 user_prompt 的字典
+        congestion_metrics: 拥堵指标
+        horizon_steps: 预测步数
+    Returns:
+        包含 provider、model、decision 等字段的结果字典
+    """
     masked_api_key = _mask_secret(api_key)
     payload = _build_llm_request_payload(prompt_package, model_name)
     request_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -950,6 +1167,12 @@ def _call_llm_api(
     congestion_metrics: Dict[str, Any],
     horizon_steps: int,
 ) -> Dict[str, Any]:
+    """
+    LLM API 调用的入口函数。
+
+    根据配置选择提供商（DeepSeek 或通义千问），按优先级尝试调用。
+    若强制模拟模式开启、API Key 未配置或调用失败，均降级为本地模拟决策。
+    """
     deepseek_api_key = _get_setting("DEEPSEEK_API_KEY", "").strip()
     deepseek_model = _get_setting("DEEPSEEK_MODEL", DEFAULT_DEEPSEEK_MODEL).strip() or DEFAULT_DEEPSEEK_MODEL
     deepseek_api_url = _get_setting("DEEPSEEK_API_URL", DEFAULT_DEEPSEEK_API_URL).strip() or DEFAULT_DEEPSEEK_API_URL
@@ -1039,6 +1262,7 @@ def _call_llm_api(
 
 
 def _build_strategy_text(decision: Dict[str, Any]) -> str:
+    """将结构化决策结果转换为可读的中文策略文本。"""
     def join_items(items: Any) -> str:
         if not isinstance(items, list):
             return ""
@@ -1062,6 +1286,17 @@ def _build_strategy_text(decision: Dict[str, Any]) -> str:
 
 
 def _apply_adjustments_to_series(predicted_series: Any, adjustments: List[float]) -> Optional[List[Any]]:
+    """
+    将优化调整系数应用于预测序列。
+
+    optimized_curve[t] = predicted_series[t] * adjustments[t]
+
+    Args:
+        predicted_series: 原始预测序列
+        adjustments: 调整系数列表
+    Returns:
+        优化后的预测序列，若输入为 None 则返回 None
+    """
     if predicted_series is None:
         return None
     try:
@@ -1095,6 +1330,12 @@ def _predict_with_runtime_dataset(
     weights_path: Path,
     merged_overrides: Dict[str, Any],
 ) -> Dict[str, Any]:
+    """
+    使用运行时生成的数据集进行预测（遗留模式）。
+
+    流程：生成合成数据 -> 导出标准格式 -> 加载数据集和模型 -> 执行推理。
+    推理完成后自动清理临时数据集（除非 keep_runtime_dataset=True）。
+    """
     auto_created_runtime_dataset = request.runtime_dataset_name is None
     runtime_dataset_name = _build_runtime_dataset_name(request)
     runtime_dataset_dir: Optional[Path] = None
@@ -1187,6 +1428,12 @@ def _predict_with_persistent_engine(
     weights_path: Path,
     merged_overrides: Dict[str, Any],
 ) -> Dict[str, Any]:
+    """
+    使用持久化推理引擎进行预测。
+
+    持久化引擎在首次请求时加载模型和数据集，后续请求直接复用，
+    避免重复加载开销。支持场景参数注入和交通上下文调整。
+    """
     dataset_name = (request.dataset_name or DEFAULT_PERSISTENT_DATASET).strip() or DEFAULT_PERSISTENT_DATASET
     engine = ENGINE_MANAGER.get_engine(
         model_name=model_name,
@@ -1206,6 +1453,17 @@ def _predict_with_persistent_engine(
 
 @app.post("/api/predict")
 def predict(request: PredictRequest) -> Dict[str, Any]:
+    """
+    交通流量预测接口（POST /api/predict）。
+
+    根据模型名称选择持久化引擎或运行时数据集模式进行推理，
+    支持场景参数注入和单步/多步预测。
+
+    Args:
+        request: 预测请求体
+    Returns:
+        包含预测结果、时间戳、KPI 快照、空间热力图等的响应字典
+    """
     model_name = _normalize_model_name(request.model_name)
     weights_path = _resolve_user_path(request.weights_path)
 
@@ -1232,6 +1490,14 @@ def predict(request: PredictRequest) -> Dict[str, Any]:
 
 @app.get("/api/history")
 def history(limit: int = 12) -> Dict[str, Any]:
+    """
+    历史记录查询接口（GET /api/history）。
+
+    Args:
+        limit: 每类记录返回的最大条数，默认 12
+    Returns:
+        包含预测记录、决策记录和服务日志的字典
+    """
     try:
         return {
             "success": True,
@@ -1248,6 +1514,17 @@ def history(limit: int = 12) -> Dict[str, Any]:
 
 @app.post("/api/llm_decision")
 def llm_decision(request: LLMDecisionRequest) -> Dict[str, Any]:
+    """
+    LLM 交通指挥决策接口（POST /api/llm_decision）。
+
+    调用大语言模型（或本地模拟）根据拥堵指标生成交通管控策略，
+    包含响应等级、行动方案、公众引导、风险控制和优化调整系数。
+
+    Args:
+        request: LLM 决策请求体
+    Returns:
+        包含策略文本、结构化策略、优化曲线等的响应字典
+    """
     congestion_metrics = _localize_congestion_metrics(request.congestion_metrics or {})
     horizon_steps = _infer_horizon_steps(request)
     prompt_package = _build_traffic_commander_prompt(congestion_metrics, horizon_steps)
@@ -1288,6 +1565,7 @@ def llm_decision(request: LLMDecisionRequest) -> Dict[str, Any]:
     return response
 
 
+# 直接运行时启动 uvicorn 服务器
 if __name__ == "__main__":
     import uvicorn
 

@@ -1,14 +1,38 @@
+/**
+ * @file 路网热点热力图面板组件
+ *
+ * 以网格热力图形式展示路网各节点的交通热点状态，包括：
+ * - 可交互的热力图网格（点击选择节点查看详情）
+ * - 选中节点的预测/观测流量和差值信息
+ * - Top 5 高风险节点排行列表
+ *
+ * 热力图颜色根据 hotspot_score 相对值映射：蓝色（低）-> 黄色 -> 橙色 -> 红色（高）
+ */
+
 import React from "react";
 
 import type { SpatialHeatmapCell } from "./types";
 
+/** 热力图面板组件的属性接口 */
 export interface TrafficHeatmapPanelProps {
+  /** 空间热力图单元格数据数组 */
   heatmap?: SpatialHeatmapCell[];
+  /** 当前选中的节点索引 */
   selectedNodeIndex: number;
+  /** 节点选中回调函数 */
   onNodeSelect: (nodeIndex: number) => void;
+  /** 是否正在加载中 */
   isLoading?: boolean;
 }
 
+/**
+ * 格式化数值为指定小数位的字符串
+ *
+ * 若数值不是有限数则返回 "--" 占位符。
+ * @param value - 待格式化的数值
+ * @param digits - 小数位数，默认 2
+ * @returns 格式化后的字符串
+ */
 function formatNumber(value: number | undefined, digits = 2): string {
   if (!Number.isFinite(value)) {
     return "--";
@@ -16,35 +40,59 @@ function formatNumber(value: number | undefined, digits = 2): string {
   return Number(value).toFixed(digits);
 }
 
+/**
+ * 格式化差值为带正负号的字符串
+ * @param value - 差值数值
+ * @returns 如 "+3.5" 或 "-2.1" 格式的字符串
+ */
 function formatDelta(value: number): string {
   const prefix = value >= 0 ? "+" : "";
   return `${prefix}${value.toFixed(1)}`;
 }
 
+/**
+ * 根据热点分值和最大分值计算热力图单元格的背景颜色
+ *
+ * 颜色梯度：蓝色（<36%）-> 黄色（36%-56%）-> 橙色（56%-76%）-> 红色（>76%）
+ * @param score - 当前单元格的热点分值
+ * @param maxScore - 所有单元格中的最大分值
+ * @returns CSS 颜色字符串
+ */
 function heatColor(score: number, maxScore: number): string {
-  const ratio = maxScore > 0 ? Math.max(0, Math.min(score / maxScore, 1)) : 0;
+  const ratio = maxScore > 0 ? Math.max(0, Math.min(score / maxScore, 1)) : 0; // 归一化到 [0, 1]
   if (ratio >= 0.76) {
-    return "#ef4444";
+    return "#ef4444"; // 红色 - 高风险
   }
   if (ratio >= 0.56) {
-    return "#f97316";
+    return "#f97316"; // 橙色 - 中高风险
   }
   if (ratio >= 0.36) {
-    return "#f59e0b";
+    return "#f59e0b"; // 黄色 - 中等风险
   }
-  return "#38bdf8";
+  return "#38bdf8"; // 蓝色 - 低风险
 }
 
+/**
+ * 路网热点热力图面板组件
+ *
+ * 渲染可交互的网格热力图和 Top 5 高风险节点列表。
+ * 点击网格中的节点可切换图表中展示的预测曲线。
+ */
 export function TrafficHeatmapPanel({
   heatmap = [],
   selectedNodeIndex,
   onNodeSelect,
   isLoading = false,
 }: TrafficHeatmapPanelProps): JSX.Element {
+  /** 将热点数据按行列排序后用于网格渲染 */
   const cells = [...heatmap].sort((left, right) => left.row - right.row || left.col - right.col);
+  /** 计算网格列数（取所有单元格中最大的 col + 1） */
   const colCount = Math.max(1, ...cells.map((cell) => cell.col + 1));
+  /** 找出最大热点分值用于颜色归一化 */
   const maxScore = Math.max(0, ...cells.map((cell) => cell.hotspot_score));
+  /** 取热点分值最高的前 5 个节点作为高风险列表 */
   const topCells = [...cells].sort((left, right) => right.hotspot_score - left.hotspot_score).slice(0, 5);
+  /** 查找当前选中节点的详细数据 */
   const selectedCell = cells.find((cell) => cell.node_index === selectedNodeIndex);
 
   return (

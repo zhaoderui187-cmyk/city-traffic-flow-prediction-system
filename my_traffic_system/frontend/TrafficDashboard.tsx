@@ -1,3 +1,18 @@
+/**
+ * @file 交通流量预测仪表盘主组件
+ *
+ * 作为系统的核心业务组件，TrafficDashboard 负责：
+ * - 管理所有业务状态（环境参数、交通上下文、预测结果、AI 决策等）
+ * - 协调子组件间的数据流转
+ * - 发起后端预测请求和 LLM 决策请求
+ * - 格式化和展示 AI 决策结果
+ *
+ * 布局结构：
+ * 左侧：ControlPanel（参数控制）+ DecisionPanel（AI 决策输出）
+ * 右侧：KPIBoard（指标）+ RiskAlertPanel（风险预警）+ ModelMetricsPanel（模型评估）
+ *       + TrafficForecastChart（预测曲线）+ TrafficHeatmapPanel（热力图）
+ */
+
 import React, { useEffect, useState } from "react";
 
 import { buildTrafficChartData, extractNodePredictionSeries } from "./chartAdapters";
@@ -28,20 +43,33 @@ import type {
   TrafficPredictResponse,
 } from "./types";
 
+/** 交通仪表盘组件的属性接口 */
 export interface TrafficDashboardProps {
+  /** AGCRN 模型权重文件路径 */
   weightsPath: string;
+  /** 模型名称，默认 "AGCRN" */
   modelName?: TrafficModelName;
+  /** 数据集名称，默认 "PEMSD4" */
   datasetName?: string;
+  /** 后端服务基础 URL，默认为空（同源） */
   baseUrl?: string;
+  /** 预处理配置文件路径（可选） */
   configJsonPath?: string;
+  /** 运行时数据集名称（可选） */
   runtimeDatasetName?: string;
+  /** 默认展示的节点索引 */
   nodeIndex?: number;
+  /** 预测步长，默认 12 */
   horizonSteps?: number;
+  /** 样本偏移量，默认 0 */
   sampleOffset?: number;
+  /** 外部传入的 CSS 类名 */
   className?: string;
+  /** AI 引擎状态变更回调（向上冒泡到 App 组件） */
   onAIEngineStatusChange?: (status: AIEngineStatus) => void;
 }
 
+/** 响应等级的中文标签映射 */
 const COMMAND_LEVEL_LABELS: Record<string, string> = {
   green: "绿色",
   yellow: "黄色",
@@ -49,14 +77,26 @@ const COMMAND_LEVEL_LABELS: Record<string, string> = {
   red: "红色",
 };
 
+/**
+ * 防抖 Hook
+ *
+ * 对频繁变化的值进行防抖处理，在指定延迟后才更新为最新值。
+ * 用于避免用户快速拖动滑块时频繁发起预测请求。
+ * @typeParam T - 值的类型
+ * @param value - 需要防抖的值
+ * @param delay - 防抖延迟时间（毫秒）
+ * @returns 防抖后的值
+ */
 function useDebounce<T>(value: T, delay: number): T {
   const [debouncedValue, setDebouncedValue] = useState(value);
 
   useEffect(() => {
+    // 设置延迟定时器，延迟后更新防抖值
     const timer = globalThis.setTimeout(() => {
       setDebouncedValue(value);
     }, delay);
 
+    // 清理函数：值或延迟变化时取消上一次定时器
     return () => {
       globalThis.clearTimeout(timer);
     };
@@ -65,6 +105,17 @@ function useDebounce<T>(value: T, delay: number): T {
   return debouncedValue;
 }
 
+/**
+ * 格式化错误信息为用户友好的提示文字
+ *
+ * 按错误类型优先级提取详细信息：
+ * 1. AbortError（请求被取消）：返回空字符串，不显示错误
+ * 2. TrafficApiError：提取 detail 字段
+ * 3. 通用 Error：使用 message
+ * 4. 其他类型：返回通用提示
+ * @param error - 捕获的错误对象
+ * @returns 格式化后的错误提示文字
+ */
 function formatErrorMessage(error: unknown): string {
   if (error instanceof DOMException && error.name === "AbortError") {
     return "";
@@ -91,6 +142,16 @@ function formatErrorMessage(error: unknown): string {
   return "页面请求失败，请检查后端服务运行状态。";
 }
 
+/**
+ * 构建 LLM 决策请求的载荷数据
+ *
+ * 整合预测响应中的指标数据和交通上下文，生成发送给大模型的决策请求体。
+ * 包括：拥堵指标（含预测流量、实际流量、压力评分等）和指定节点的预测序列。
+ * @param predictResponse - 后端预测响应
+ * @param congestionMetrics - 交通上下文状态
+ * @param nodeIndex - 当前选中的节点索引
+ * @returns LLM 决策请求载荷
+ */
 function buildDecisionPayload(
   predictResponse: TrafficPredictResponse,
   congestionMetrics: TrafficContextState,
@@ -129,10 +190,23 @@ function buildDecisionPayload(
   };
 }
 
+/**
+ * 将英文响应等级转换为中文标签
+ * @param commandLevel - 英文等级标识（green/yellow/orange/red）
+ * @returns 中文等级标签
+ */
 function formatCommandLevel(commandLevel: string): string {
   return COMMAND_LEVEL_LABELS[commandLevel.trim().toLowerCase()] ?? commandLevel;
 }
 
+/**
+ * 格式化策略列表为带标签的中文文本
+ *
+ * 将字符串数组中的每项去除末尾标点后用分号连接。
+ * @param label - 列表标签（如"行动方案"、"公众引导"）
+ * @param items - 策略项字符串数组
+ * @returns 格式化后的文本，空数组返回空字符串
+ */
 function formatStrategyList(label: string, items: string[]): string {
   const normalizedItems = items
     .map((item) => item.trim().replace(/[。；;]+$/g, ""))
@@ -143,6 +217,13 @@ function formatStrategyList(label: string, items: string[]): string {
   return `${label}：${normalizedItems.join("；")}。`;
 }
 
+/**
+ * 将旧版英文策略文本本地化为中文
+ *
+ * 替换策略文本中的英文标签（如 [Response Level]、[Strategy] 等）为对应中文。
+ * @param text - 原始英文策略文本
+ * @returns 本地化后的中文策略文本
+ */
 function localizeLegacyStrategyText(text: string): string {
   return text
     .replace(/\[Response Level\]\s*(green|yellow|orange|red)/gi, (_, level: string) => {
@@ -154,6 +235,15 @@ function localizeLegacyStrategyText(text: string): string {
     .replace(/\[Risk Controls\]\s*/g, "风险控制：");
 }
 
+/**
+ * 将 LLM 决策响应格式化为用于界面展示的文本
+ *
+ * 优先使用结构化策略（structured_strategy），依次拼接响应等级、
+ * 策略摘要、行动方案、公众引导、风险控制等字段。
+ * 若无结构化策略则回退到本地化的原始策略文本。
+ * @param response - LLM 决策响应
+ * @returns 格式化后的展示文本
+ */
 function formatDecisionForDisplay(response: LLMDecisionResponse): string {
   const strategy = response.structured_strategy;
   if (strategy) {
@@ -173,6 +263,14 @@ function formatDecisionForDisplay(response: LLMDecisionResponse): string {
   return localizeLegacyStrategyText(response.strategy_text ?? "");
 }
 
+/**
+ * AI 引擎状态徽章组件
+ *
+ * 根据 AI 引擎状态显示不同颜色的圆角标签：
+ * - 加载中：蓝色脉冲动画 + "AI 正在生成建议"
+ * - 容灾模式：琥珀色 + "AI 容灾模式"
+ * - 在线：绿色 + "AI 在线决策"
+ */
 function AIEngineBadge({
   status,
   isDecisionLoading,
@@ -206,6 +304,15 @@ function AIEngineBadge({
   );
 }
 
+/**
+ * AI 决策输出面板组件
+ *
+ * 展示 AI 生成的交通疏导建议，包括：
+ * - "生成AI建议"按钮（预测完成后可用）
+ * - AI 引擎状态徽章
+ * - 错误提示（如有）
+ * - 决策文本内容区域（可滚动）
+ */
 function DecisionPanel({
   status,
   strategyText,
@@ -263,6 +370,13 @@ function DecisionPanel({
   );
 }
 
+/**
+ * 交通流量预测仪表盘主组件
+ *
+ * 整合所有子组件，管理业务状态的完整生命周期。
+ * 当环境参数或交通上下文变化时（经防抖后），自动发起新的预测请求。
+ * 用户可通过"生成AI建议"按钮触发 LLM 大模型决策。
+ */
 export function TrafficDashboard({
   weightsPath,
   modelName = "AGCRN",
@@ -276,45 +390,66 @@ export function TrafficDashboard({
   className = "",
   onAIEngineStatusChange,
 }: TrafficDashboardProps): JSX.Element {
+  // ---- 环境参数状态（初始值：中性，无场景扰动，展示纯模型预测） ----
   const [environmentParams, setEnvironmentParams] = useState<EnvironmentParamsState>({
-    rainfall_mm: 18,
-    large_event_density: 0.35,
+    rainfall_mm: 0,
+    large_event_density: 0,
   });
+  // ---- 交通上下文状态（初始值：中性，所有归一化指标为 0，multiplier = 1.0） ----
   const [trafficContext, setTrafficContext] = useState<TrafficContextState>({
-    congestion_index: 6.8,
-    avg_speed_kmh: 24,
-    queue_length: 168,
-    intersection_saturation: 1.08,
-    incident_count: 1,
-    peak_period: "evening_peak",
-    hotspots: updateHotspotsForPeak("evening_peak"),
+    congestion_index: 0,
+    avg_speed_kmh: 102,
+    queue_length: 0,
+    intersection_saturation: 1.0,
+    incident_count: 0,
+    peak_period: "flat_period",
+    hotspots: updateHotspotsForPeak("flat_period"),
   });
+  /** 预测请求是否正在加载 */
   const [isLoading, setIsLoading] = useState(false);
+  /** AI 决策请求是否正在加载 */
   const [isDecisionLoading, setIsDecisionLoading] = useState(false);
+  /** 转换后的图表数据点数组 */
   const [chartData, setChartData] = useState<TrafficChartPoint[]>([]);
+  /** KPI 指标快照 */
   const [kpiSnapshot, setKpiSnapshot] = useState<KpiSnapshot | null>(null);
+  /** 模型评估指标 */
   const [modelMetrics, setModelMetrics] = useState<ModelMetricsSummary | null>(null);
+  /** 预测请求的错误提示信息 */
   const [predictionErrorMessage, setPredictionErrorMessage] = useState<string | null>(null);
+  /** AI 决策请求的错误提示信息 */
   const [decisionErrorMessage, setDecisionErrorMessage] = useState<string | null>(null);
+  /** AI 生成的策略展示文本 */
   const [strategyText, setStrategyText] = useState("");
+  /** 是否命中后端缓存 */
   const [cacheHit, setCacheHit] = useState(false);
+  /** AI 引擎运行状态 */
   const [aiEngineStatus, setAiEngineStatus] = useState<AIEngineStatus>({});
+  /** 最新一次预测响应的快照（用于构建决策请求和图表数据） */
   const [predictResponseSnapshot, setPredictResponseSnapshot] = useState<TrafficPredictResponse | null>(null);
+  /** 最新一次 LLM 决策响应的快照 */
   const [llmDecisionSnapshot, setLlmDecisionSnapshot] = useState<LLMDecisionResponse | null>(null);
+  /** 决策请求发送时的交通上下文快照 */
   const [decisionContextSnapshot, setDecisionContextSnapshot] = useState<TrafficContextState | null>(null);
+  /** 当前选中的节点索引（可在热力图中切换） */
   const [selectedNodeIndex, setSelectedNodeIndex] = useState(nodeIndex);
 
+  /** 对环境参数进行 300ms 防抖，避免快速调整时频繁请求 */
   const debouncedEnvironmentParams = useDebounce(environmentParams, 300);
+  /** 对交通上下文进行 300ms 防抖 */
   const debouncedTrafficContext = useDebounce(trafficContext, 300);
 
+  /** AI 引擎状态变更时向上冒泡通知 App 组件 */
   useEffect(() => {
     onAIEngineStatusChange?.(aiEngineStatus);
   }, [aiEngineStatus, onAIEngineStatusChange]);
 
+  /** 外部 nodeIndex 属性变化时同步更新内部选中节点状态 */
   useEffect(() => {
     setSelectedNodeIndex(nodeIndex);
   }, [nodeIndex]);
 
+  /** 预测响应或选中节点变化时，重新构建图表数据 */
   useEffect(() => {
     if (!predictResponseSnapshot) {
       setChartData([]);
@@ -328,11 +463,19 @@ export function TrafficDashboard({
     );
   }, [llmDecisionSnapshot, predictResponseSnapshot, selectedNodeIndex]);
 
+  /**
+   * 核心副作用：发起交通流量预测请求
+   *
+   * 当防抖后的环境参数或交通上下文变化时触发。
+   * 使用 AbortController 支持请求取消，避免组件卸载后的状态更新。
+   * 请求完成后更新图表数据、KPI 快照和模型评估指标。
+   */
   useEffect(() => {
-    let cancelled = false;
-    const predictController = new AbortController();
+    let cancelled = false; // 取消标志，防止组件卸载后更新状态
+    const predictController = new AbortController(); // 请求中断控制器
 
     async function fetchPrediction(): Promise<void> {
+      // 权重路径为空时显示提示信息
       if (!weightsPath.trim()) {
         setIsLoading(false);
         setChartData([]);
@@ -369,12 +512,12 @@ export function TrafficDashboard({
         },
       };
 
-      setIsLoading(true);
-      setPredictionErrorMessage(null);
+      setIsLoading(true); // 开始加载
+      setPredictionErrorMessage(null); // 清除上次的错误信息
       setDecisionErrorMessage(null);
-      setStrategyText("");
-      setAiEngineStatus({});
-      setLlmDecisionSnapshot(null);
+      setStrategyText(""); // 清除上次的策略文本
+      setAiEngineStatus({}); // 重置 AI 引擎状态
+      setLlmDecisionSnapshot(null); // 清除上次的决策快照
 
       try {
         const predictResponse = await requestPrediction(predictPayload, requestOptions);
@@ -385,6 +528,7 @@ export function TrafficDashboard({
 
         setPredictResponseSnapshot(predictResponse);
         setDecisionContextSnapshot(debouncedTrafficContext);
+        // 更新选中节点索引（确保不超过可用节点数）
         setSelectedNodeIndex((current) =>
           predictResponse.num_nodes > 0 && current >= predictResponse.num_nodes ? 0 : current,
         );
@@ -392,6 +536,7 @@ export function TrafficDashboard({
         setModelMetrics(predictResponse.model_metrics ?? null);
         setCacheHit(predictResponse.cache_hit ?? false);
       } catch (error) {
+        // 忽略取消的请求和 AbortError
         if (cancelled || (error instanceof DOMException && error.name === "AbortError")) {
           return;
         }
@@ -414,8 +559,9 @@ export function TrafficDashboard({
       }
     }
 
-    void fetchPrediction();
+    void fetchPrediction(); // 发起异步预测请求
 
+    // 清理函数：组件卸载或依赖变化时取消请求
     return () => {
       cancelled = true;
       predictController.abort();
@@ -433,6 +579,12 @@ export function TrafficDashboard({
     weightsPath,
   ]);
 
+  /**
+   * 处理生成 AI 决策建议的点击事件
+   *
+   * 构建决策请求载荷，调用 LLM 大模型 API 获取交通疏导策略，
+   * 然后格式化策略文本并更新 AI 引擎状态。
+   */
   async function handleGenerateDecision(): Promise<void> {
     if (!predictResponseSnapshot || !decisionContextSnapshot || isDecisionLoading) {
       return;

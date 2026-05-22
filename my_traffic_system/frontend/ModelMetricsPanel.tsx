@@ -1,13 +1,34 @@
+/**
+ * @file 模型评估指标面板组件
+ *
+ * 展示当前部署模型在测试集上的真实评估结果，包括：
+ * - 五项核心指标卡片：平均 MAE、RMSE、MAPE、R²、EVAR
+ * - 末步指标标签（最后一个预测步长的 MAE、RMSE、R²）
+ * - 评估步长信息和说明文字
+ *
+ * 默认采用掩码指标（masked_*）避免零值附近 MAPE 波动的影响。
+ * 当无指标数据时组件返回 null 不渲染。
+ */
+
 import React from "react";
 
 import type { ModelMetricsSummary } from "./types";
 
+/** 模型评估指标面板组件的属性接口 */
 export interface ModelMetricsPanelProps {
+  /** 模型评估指标汇总数据（可选，为空时不渲染） */
   metrics?: ModelMetricsSummary | null;
 }
 
+/** 评估指标说明文字 */
 const METRICS_NOTE = "说明：结果按测试集聚合，已降低零值附近 MAPE 波动的影响。";
 
+/**
+ * 格式化评估指标数值
+ * @param value - 指标数值
+ * @param digits - 小数位数，默认 3
+ * @returns 格式化后的字符串，非有限数返回 "--"
+ */
 function formatMetric(value: number | null | undefined, digits = 3): string {
   if (!Number.isFinite(value)) {
     return "--";
@@ -15,6 +36,11 @@ function formatMetric(value: number | null | undefined, digits = 3): string {
   return Number(value).toFixed(digits);
 }
 
+/**
+ * 格式化百分比指标（如 MAPE，值为小数需乘以 100）
+ * @param value - 小数形式的百分比值
+ * @returns 格式化后的百分比字符串，非有限数返回 "--"
+ */
 function formatPercent(value: number | null | undefined): string {
   if (!Number.isFinite(value)) {
     return "--";
@@ -22,6 +48,13 @@ function formatPercent(value: number | null | undefined): string {
   return `${(Number(value) * 100).toFixed(2)}%`;
 }
 
+/**
+ * 单个指标展示芯片组件
+ *
+ * 以卡片形式展示一项评估指标的标签和数值。
+ * @param label - 指标名称
+ * @param value - 格式化后的指标值
+ */
 function MetricChip({
   label,
   value,
@@ -37,13 +70,21 @@ function MetricChip({
   );
 }
 
+/**
+ * 模型评估指标面板组件
+ *
+ * 渲染模型在测试集上的五项核心评估指标卡片和末步指标标签。
+ * 当 metrics 为 null 或 undefined 时返回 null 不渲染任何内容。
+ */
 export function ModelMetricsPanel({
   metrics,
 }: ModelMetricsPanelProps): JSX.Element | null {
+  /** 无数据时不渲染 */
   if (!metrics) {
     return null;
   }
 
+  /** 若后端返回了 note 字段则显示说明文字 */
   const metricsNote = metrics.note?.trim() ? METRICS_NOTE : "";
 
   return (

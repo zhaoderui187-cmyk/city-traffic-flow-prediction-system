@@ -1,3 +1,14 @@
+/**
+ * @file 交通流量预测折线图组件
+ *
+ * 基于 Recharts 库渲染短时交通流量预测的折线图，展示三条曲线：
+ * 1. 历史观测流量（灰色）- 仅当数据中包含实际观测值时显示
+ * 2. 模型基准预测（蓝色）- 始终显示
+ * 3. 智能优化结果（绿色）- 仅当 AI 决策返回优化曲线时显示
+ *
+ * 支持自定义图表高度，Tooltip 格式化显示"辆/小时"单位。
+ */
+
 import React from "react";
 import {
   CartesianGrid,
@@ -13,11 +24,21 @@ import {
 import { TRAFFIC_RECHARTS_LINES } from "./chartAdapters";
 import type { TrafficChartPoint } from "./types";
 
+/** 折线图组件的属性接口 */
 export interface TrafficForecastChartProps {
+  /** 图表数据点数组 */
   data: TrafficChartPoint[];
+  /** 图表高度（像素），默认 360 */
   height?: number;
 }
 
+/**
+ * 格式化 Tooltip 中显示的数值
+ *
+ * 将数值保留两位小数并添加"辆/小时"单位后缀。
+ * @param value - 原始数值或字符串
+ * @returns 格式化后的带单位字符串
+ */
 function formatTooltipValue(value: number | string): string {
   const numericValue = Number(value);
   if (!Number.isFinite(numericValue)) {
@@ -26,11 +47,20 @@ function formatTooltipValue(value: number | string): string {
   return `${numericValue.toFixed(2)} 辆/小时`;
 }
 
+/**
+ * 交通流量预测折线图组件
+ *
+ * 根据传入的数据点数组渲染 Recharts 折线图。
+ * 自动检测数据中是否包含实际观测值和 AI 优化值，
+ * 按需渲染对应曲线，避免绘制空数据线。
+ */
 export function TrafficForecastChart({
   data,
   height = 360,
 }: TrafficForecastChartProps): JSX.Element {
+  /** 检测数据中是否存在实际观测流量字段 */
   const hasActualTraffic = data.some((item) => item.actualTraffic !== undefined);
+  /** 检测数据中是否存在 AI 优化预测字段 */
   const hasAiOptimized = data.some((item) => item.aiOptimizedPrediction !== undefined);
 
   return (

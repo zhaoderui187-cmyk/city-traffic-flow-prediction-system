@@ -1,3 +1,23 @@
+"""
+合成交通流量数据生成器模块。
+
+本模块提供 TrafficGenerator 类，用于生成符合 LibCity 框架要求的
+点基（point-based）合成交通流量数据集，支持直接用于模型训练和推理。
+
+生成的数据集包含以下标准文件：
+- config.json：数据集配置（时间间隔、特征列、归一化方式等）
+- .geo 文件：传感器节点的地理位置和属性信息
+- .rel 文件：节点间的空间关系（基于 K 近邻的图结构）
+- .dyna 文件：各节点在各时间步的交通流量（动态特征）
+- .ext 文件：外部特征（降雨量、活动密度、温度、交通管制指数等）
+
+流量模拟模型综合考虑了：
+- 通勤早晚高峰的时变模式
+- 工作日/周末差异
+- 降雨和大型活动的影响
+- 每个节点的个性化参数（容量、通勤偏向、事件敏感度等）
+- 空间相关性（基于 Haversine 距离的 K 近邻图）
+"""
 from __future__ import annotations
 
 import json
@@ -9,8 +29,10 @@ import numpy as np
 import pandas as pd
 
 
+# ISO 8601 时间戳格式
 ISO_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
+# 点基数据集各文件的要求说明
 POINT_DATASET_REQUIREMENTS = {
     "config_json": (
         "The runtime configuration loader always reads ./raw_data/<dataset>/config.json, "
@@ -43,6 +65,21 @@ POINT_DATASET_REQUIREMENTS = {
 
 @dataclass(frozen=True)
 class NodeProfile:
+    """
+    传感器节点的属性画像（不可变数据类）。
+
+    Attributes:
+        geo_id: 节点唯一标识符（如 "sensor_000"）
+        lon: 经度
+        lat: 纬度
+        capacity: 节点基础通行能力（辆/时间间隔）
+        lane_count: 车道数
+        commute_bias: 通勤偏向系数（影响早晚高峰强度）
+        event_sensitivity: 大型活动敏感度
+        rain_sensitivity: 降雨敏感度
+        phase_shift: 日内模式的相位偏移（模拟不同节点高峰时间差异）
+        district_weight: 区域权重（影响日间基线流量）
+    """
     geo_id: str
     lon: float
     lat: float
@@ -85,6 +122,27 @@ class TrafficGenerator:
         k_nearest: int = 3,
         random_seed: int = 42,
     ) -> None:
+        """
+        初始化交通数据生成器。
+
+        Args:
+            num_sensors: 传感器节点数量
+            start_time: 数据起始时间
+            num_days: 生成天数
+            time_interval_minutes: 时间间隔（分钟）
+            base_flow: 基础流量（辆/时间间隔）
+            morning_peak_amplitude: 早高峰振幅系数
+            evening_peak_amplitude: 晚高峰振幅系数
+            rainfall_mm: 基准降雨量（毫米）
+            large_event_density: 大型活动密度（0-1 或 0-100%）
+            base_temperature_c: 基准温度（摄氏度）
+            noise_scale: 噪声标准差
+            weekend_multiplier: 周末流量乘数（相对于工作日）
+            city_center: 城市中心坐标 (经度, 纬度)，默认为北京
+            spatial_radius_km: 传感器空间分布半径（公里）
+            k_nearest: K 近邻图的 K 值
+            random_seed: 随机种子（保证可复现性）
+        """
         self.num_sensors = int(num_sensors)
         self.start_time = pd.Timestamp(start_time)
         self.num_days = int(num_days)
@@ -101,8 +159,8 @@ class TrafficGenerator:
         self.spatial_radius_km = float(spatial_radius_km)
         self.k_nearest = int(k_nearest)
         self.random_seed = int(random_seed)
-        self.rng = np.random.default_rng(self.random_seed)
-        self._generated_cache: Optional[Dict[str, Any]] = None
+        self.rng = np.random.default_rng(self.random_seed)  # 可复现的随机数生成器
+        self._generated_cache: Optional[Dict[str, Any]] = None  # 生成结果缓存
 
         self._validate_parameters()
 
@@ -213,6 +271,7 @@ class TrafficGenerator:
         }
 
     def _validate_parameters(self) -> None:
+        """验证所有参数的合法性，不合法则抛出 ValueError。"""
         if self.num_sensors < 2:
             raise ValueError("num_sensors must be at least 2.")
         if self.num_days <= 0:
@@ -235,6 +294,7 @@ class TrafficGenerator:
             raise ValueError("weekend_multiplier must be positive.")
 
     def _normalize_event_density(self, value: float) -> float:
+        """将活动密度规范化到 [0, 1] 范围，支持百分比输入（如 30 表示 30%）。"""
         value = float(value)
         if 0.0 <= value <= 1.0:
             return value
@@ -243,11 +303,13 @@ class TrafficGenerator:
         raise ValueError("large_event_density must be within [0, 1] or [0, 100].")
 
     def _resolve_output_root(self, output_root: Optional[str]) -> Path:
+        """解析输出根目录路径，默认为仓库根目录下的 raw_data 目录。"""
         if output_root is not None:
             return Path(output_root)
         return Path(__file__).resolve().parents[1] / "raw_data"
 
     def _build_time_index(self) -> pd.DatetimeIndex:
+        """构建时间索引，按指定间隔生成从 start_time 开始的连续时间戳序列。"""
         periods = (self.num_days * 24 * 60) // self.time_interval_minutes
         if periods <= 0:
             raise ValueError("The current num_days/time_interval_minutes combination produces no samples.")
@@ -258,12 +320,20 @@ class TrafficGenerator:
         )
 
     def _build_node_profiles(self) -> List[NodeProfile]:
+        """
+        构建所有传感器节点的属性画像。
+
+        节点在城市中心周围按极坐标均匀分布（带随机抖动），
+        每个节点的容量、车道数、敏感度等属性随机生成。
+        """
         center_lon, center_lat = self.city_center
         lat_km_per_degree = 110.574
         lon_km_per_degree = 111.320 * np.cos(np.deg2rad(center_lat))
 
+        # 将公里坐标转换为经纬度偏移
         angles = np.linspace(0.0, 2.0 * np.pi, self.num_sensors, endpoint=False)
         radius_scale = self.spatial_radius_km * (0.35 + 0.65 * self.rng.random(self.num_sensors))
+        # 随机抖动模拟真实传感器分布的不规则性
         jitter_x = self.rng.normal(0.0, 0.30, size=self.num_sensors)
         jitter_y = self.rng.normal(0.0, 0.30, size=self.num_sensors)
 
@@ -300,6 +370,12 @@ class TrafficGenerator:
         return nodes
 
     def _build_ext_table(self, timestamps: pd.DatetimeIndex) -> pd.DataFrame:
+        """
+        构建外部特征表。
+
+        包含降雨量、大型活动密度、温度和交通管制指数等外部因素，
+        这些因素随时间和星期几变化，并添加随机噪声。
+        """
         time_fraction = self._time_fraction_of_day(timestamps)
         day_index = np.arange(len(timestamps), dtype=float)
         weekday = timestamps.dayofweek.to_numpy(dtype=float)
@@ -357,6 +433,18 @@ class TrafficGenerator:
         nodes: Sequence[NodeProfile],
         ext_df: pd.DataFrame,
     ) -> np.ndarray:
+        """
+        构建流量矩阵（核心模拟逻辑）。
+
+        流量 = 基础容量 x 日内模式 x 周内波 x 周末效应 x 降雨效应 x 活动效应 x 管制效应 + 噪声
+
+        Args:
+            timestamps: 时间索引
+            nodes: 节点画像列表
+            ext_df: 外部特征表
+        Returns:
+            形状为 (num_timesteps, num_nodes) 的流量矩阵
+        """
         time_fraction = self._time_fraction_of_day(timestamps)
         weekday = timestamps.dayofweek.to_numpy(dtype=float)
         is_weekend = (weekday >= 5).astype(float)
@@ -375,6 +463,7 @@ class TrafficGenerator:
         phase_shift = np.asarray([node.phase_shift for node in nodes], dtype=float)
         district_weight = np.asarray([node.district_weight for node in nodes], dtype=float)
 
+        # 计算日内流量模式：基线 + 早晚高峰 + 谐波 + 相位偏移
         daily_profile = (
             0.45
             + self.morning_peak_amplitude * morning_peak[:, None] * commute_bias[None, :]
@@ -383,8 +472,10 @@ class TrafficGenerator:
             + 0.08 * np.sin(2.0 * np.pi * time_fraction[:, None] + phase_shift[None, :])
             + 0.06 * np.cos(4.0 * np.pi * time_fraction[:, None] - phase_shift[None, :])
         )
+        # 确保日内模式不低于 0.20（避免零流量）
         daily_profile = np.maximum(daily_profile, 0.20)
 
+        # 从外部特征表提取各因素
         rainfall = ext_df["rainfall_mm"].to_numpy(dtype=float)
         event_density = ext_df["large_event_density"].to_numpy(dtype=float)
         road_control_index = ext_df["road_control_index"].to_numpy(dtype=float)
@@ -406,6 +497,7 @@ class TrafficGenerator:
             1.00,
         )
 
+        # 计算最终流量：各因素相乘 + 随机噪声（高峰时段噪声更小）
         flow = (
             capacity[None, :]
             * daily_profile
@@ -416,13 +508,16 @@ class TrafficGenerator:
             * control_effect
         )
 
+        # 高峰时段叠加额外小噪声（模拟高峰期间的流量波动）
         noise = self.rng.normal(0.0, self.noise_scale, size=flow.shape)
         peak_noise = self.rng.normal(0.0, self.noise_scale * 0.25, size=flow.shape)
         flow = flow + noise + peak_noise * (morning_peak[:, None] + evening_peak[:, None])
 
+        # 流量不能为负，四舍五入到三位小数
         return np.round(np.maximum(flow, 0.0), 3)
 
     def _build_geo_table(self, nodes: Sequence[NodeProfile]) -> pd.DataFrame:
+        """构建 .geo 文件对应的地理信息表。"""
         rows = []
         for node in nodes:
             rows.append(
@@ -440,6 +535,12 @@ class TrafficGenerator:
         return pd.DataFrame(rows)
 
     def _build_rel_table(self, nodes: Sequence[NodeProfile]) -> pd.DataFrame:
+        """
+        构建 .rel 文件对应的关系表。
+
+        基于 Haversine 距离为每个节点选择 K 个最近邻，
+        生成双向边（无向图），记录起点、终点和距离。
+        """
         edge_pairs = set()
         for source_index, source_node in enumerate(nodes):
             distances = []
@@ -487,6 +588,20 @@ class TrafficGenerator:
         nodes: Sequence[NodeProfile],
         flow_matrix: np.ndarray,
     ) -> pd.DataFrame:
+        """
+        构建 .dyna 文件对应的动态特征表。
+
+        按节点优先（node-major）的顺序排列数据行，即先排完一个节点的所有
+        时间步，再排下一个节点。这种排列方式与 LibCity 的 TrafficStateDataset
+        加载器兼容。
+
+        Args:
+            timestamps: 时间索引
+            nodes: 节点画像列表
+            flow_matrix: 流量矩阵 (time, node)
+        Returns:
+            包含 dyna_id、type、time、entity_id、traffic_flow 列的 DataFrame
+        """
         rows = []
         time_strings = [self._format_timestamp(ts) for ts in timestamps]
         dyna_id = 0
@@ -516,6 +631,7 @@ class TrafficGenerator:
         scaler: str,
         ext_scaler: str,
     ) -> Dict[str, Any]:
+        """构建 config.json 的内容，包含 LibCity 框架所需的数据集配置参数。"""
         ext_columns = [
             "rainfall_mm",
             "large_event_density",
@@ -560,17 +676,20 @@ class TrafficGenerator:
         }
 
     def _time_fraction_of_day(self, timestamps: pd.DatetimeIndex) -> np.ndarray:
+        """计算时间戳在一天中的分数位置（0.0 = 午夜，0.5 = 正午）。"""
         minutes = timestamps.hour.to_numpy(dtype=float) * 60.0 + timestamps.minute.to_numpy(dtype=float)
         return minutes / (24.0 * 60.0)
 
     def _peak_wave(self, time_fraction: np.ndarray, peak_hour: float) -> np.ndarray:
+        """生成以 peak_hour 为中心的高峰波形（余弦函数的 6 次方，模拟尖峰）。"""
         center = peak_hour / 24.0
         return np.clip(np.cos(2.0 * np.pi * (time_fraction - center)), 0.0, None) ** 6
 
     def _format_timestamp(self, timestamp: pd.Timestamp) -> str:
-        return timestamp.strftime(ISO_TIMESTAMP_FORMAT)
+        """将 Pandas Timestamp 格式化为 ISO 8601 字符串。"""
 
     def _haversine_km(self, lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+        """计算两点间的 Haversine 大圆距离（单位：公里）。"""
         lon1_rad, lat1_rad = np.radians([lon1, lat1])
         lon2_rad, lat2_rad = np.radians([lon2, lat2])
         dlon = lon2_rad - lon1_rad
@@ -580,6 +699,7 @@ class TrafficGenerator:
         return float(6371.0 * c)
 
 
+# 直接运行时生成示例数据集
 if __name__ == "__main__":
     generator = TrafficGenerator(
         num_sensors=20,

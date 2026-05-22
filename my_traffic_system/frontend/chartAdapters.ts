@@ -1,3 +1,14 @@
+/**
+ * @file 图表数据适配器
+ *
+ * 负责将后端返回的原始预测张量转换为 Recharts 可直接渲染的
+ * TrafficChartPoint[] 数据结构。核心功能包括：
+ * - 从多维张量中提取指定节点的预测序列
+ * - 将 AI 优化调整系数应用到基准预测曲线上
+ * - 格式化时间戳为图表友好的标签
+ * - 定义三条折线（观测值、基准预测、AI 优化）的样式配置
+ */
+
 import type {
   ChartBuildOptions,
   LLMDecisionResponse,
@@ -7,15 +18,34 @@ import type {
   TrafficPredictResponse,
 } from "./types";
 
+/**
+ * 判断值是否为数组
+ * @param value - 待检测的值
+ * @returns 是否为数组
+ */
 function isArray(value: unknown): value is unknown[] {
   return Array.isArray(value);
 }
 
+/**
+ * 将任意值安全转换为有限数值，非有限数时返回 0
+ * @param value - 待转换的值
+ * @returns 转换后的有限数值
+ */
 function toFiniteNumber(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/**
+ * 将优化调整系数逐元素乘到基准预测序列上
+ *
+ * 当 LLM 返回的 optimized_adjustments 存在但 optimized_curve 为空时，
+ * 使用此函数将调整系数直接应用到基准预测值上，得到优化后的预测序列。
+ * @param series - 基准预测值序列
+ * @param adjustments - 各步长的调整系数（乘法因子）
+ * @returns 调整后的预测序列
+ */
 export function applyAdjustmentsToSeries(series: number[], adjustments: number[]): number[] {
   return series.map((value, index) => {
     const factor = adjustments[index];
@@ -26,6 +56,20 @@ export function applyAdjustmentsToSeries(series: number[], adjustments: number[]
   });
 }
 
+/**
+ * 从多维数值张量中提取指定节点的时间序列
+ *
+ * 支持 0-4 维张量的自动解析：
+ * - 0 维（标量）：直接返回
+ * - 1 维（向量）：当多节点时取指定节点，否则返回整个向量
+ * - 2 维（矩阵）：每行取指定节点列的值
+ * - 3 维（三维张量）：每步取指定节点和特征的值
+ * - 4 维（四维张量）：每步取指定节点、特征的首元素
+ *
+ * @param tensor - 输入张量
+ * @param options - 包含 nodeIndex、featureIndex、numNodes 的配置
+ * @returns 提取后的一维数值序列
+ */
 export function extractNodeSeriesFromTensor(
   tensor: NumericTensor,
   options: ChartBuildOptions & { numNodes?: number } = {},
@@ -83,6 +127,15 @@ export function extractNodeSeriesFromTensor(
   });
 }
 
+/**
+ * 从预测响应中提取指定节点的预测序列
+ *
+ * 自动处理单步预测和多步预测两种模式。单步预测且 output_dim > 1 时，
+ * predictions 是 [num_nodes, output_dim] 的矩阵，需按节点索引取行。
+ * @param response - 后端预测响应
+ * @param options - 节点和特征索引配置
+ * @returns 指定节点的预测值序列
+ */
 export function extractNodePredictionSeries(
   response: TrafficPredictResponse,
   options: ChartBuildOptions = {},
@@ -107,6 +160,12 @@ export function extractNodePredictionSeries(
   });
 }
 
+/**
+ * 从预测响应中提取指定节点的实际观测序列
+ * @param response - 后端预测响应（需包含 actual_series）
+ * @param options - 节点和特征索引配置
+ * @returns 实际观测值序列，无数据时返回空数组
+ */
 export function extractNodeActualSeries(
   response: TrafficPredictResponse,
   options: ChartBuildOptions = {},
@@ -120,6 +179,12 @@ export function extractNodeActualSeries(
   });
 }
 
+/**
+ * 从 LLM 决策响应中提取优化后的预测曲线
+ * @param response - LLM 决策响应（需包含 optimized_curve）
+ * @param options - 节点和特征索引配置
+ * @returns 优化后的预测值序列，无数据时返回空数组
+ */
 export function extractNodeOptimizedSeries(
   response: LLMDecisionResponse,
   options: ChartBuildOptions = {},
@@ -130,6 +195,14 @@ export function extractNodeOptimizedSeries(
   return extractNodeSeriesFromTensor(response.optimized_curve, options);
 }
 
+/**
+ * 将时间戳格式化为图表 X 轴标签
+ *
+ * 格式为 "MM-DD HH:mm"。若时间戳无效则返回 "T+N" 形式的回退标签。
+ * @param timestamp - ISO 时间戳字符串
+ * @param index - 数据点索引（用于生成回退标签）
+ * @returns 格式化后的时间标签
+ */
 export function formatChartLabel(timestamp: string, index: number): string {
   if (!timestamp) {
     return `T+${index + 1}`;
@@ -147,6 +220,16 @@ export function formatChartLabel(timestamp: string, index: number): string {
   return `${month}-${day} ${hour}:${minute}`;
 }
 
+/**
+ * 解析并补齐预测时间戳序列
+ *
+ * 优先使用响应中的 prediction_timestamps，其次使用 fallbackTimestamps。
+ * 当时间戳数量与目标长度不匹配时进行截断或补齐（使用 "T+N" 格式）。
+ * @param response - 预测响应
+ * @param targetLength - 期望的时间戳数量（与预测步数一致）
+ * @param fallbackTimestamps - 回退时间戳列表
+ * @returns 长度为 targetLength 的时间戳数组
+ */
 export function resolvePredictionTimestamps(
   response: TrafficPredictResponse,
   targetLength: number,
@@ -175,6 +258,24 @@ export function resolvePredictionTimestamps(
   return padded;
 }
 
+/**
+ * 构建图表渲染所需的完整数据点数组
+ *
+ * 这是图表适配器的核心函数，整合预测序列、实际观测序列和 AI 优化序列，
+ * 生成 TrafficChartPoint[] 供 Recharts 折线图直接消费。
+ *
+ * 处理流程：
+ * 1. 从预测响应中提取指定节点的基准预测序列
+ * 2. 提取实际观测序列（如有）
+ * 3. 提取或计算 AI 优化后的预测序列（优先用直接曲线，其次用调整系数）
+ * 4. 解析时间戳并格式化为图表标签
+ * 5. 组装为 TrafficChartPoint 数组
+ *
+ * @param predictResponse - 后端预测响应
+ * @param llmDecisionResponse - LLM 决策响应（可选，无则不生成优化曲线）
+ * @param options - 图表构建选项（节点索引、特征索引等）
+ * @returns 图表数据点数组
+ */
 export function buildTrafficChartData(
   predictResponse: TrafficPredictResponse,
   llmDecisionResponse?: LLMDecisionResponse,
@@ -217,6 +318,12 @@ export function buildTrafficChartData(
   });
 }
 
+/**
+ * Recharts 折线图的三条曲线定义
+ *
+ * 按顺序对应：历史观测流量（灰色）、模型基准预测（蓝色）、智能优化结果（绿色）。
+ * TrafficForecastChart 组件根据数据中是否存在对应字段来决定是否渲染各条曲线。
+ */
 export const TRAFFIC_RECHARTS_LINES: RechartsLineDefinition[] = [
   {
     dataKey: "actualTraffic",

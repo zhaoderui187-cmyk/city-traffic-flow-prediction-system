@@ -1,25 +1,54 @@
+/**
+ * @file 交通风险预警面板组件
+ *
+ * 根据 KPI 快照、空间热力图和交通上下文数据，自动计算综合风险评分，
+ * 并展示风险等级（正常/关注/预警/严重）、处置建议和风险因子明细。
+ *
+ * 风险评分采用加权算法：
+ * - 综合压力权重 42%
+ * - 拥堵应力权重 22%
+ * - 车速应力权重 18%
+ * - 事件应力权重 10%
+ * - 热点应力权重 8%
+ */
+
 import React from "react";
 
 import type { KpiSnapshot, RiskAlertLevel, SpatialHeatmapCell, TrafficContextState } from "./types";
 
+/** 风险预警面板组件的属性接口 */
 export interface RiskAlertPanelProps {
+  /** KPI 指标快照（可选） */
   kpiSnapshot?: KpiSnapshot | null;
+  /** 空间热力图数据（可选） */
   heatmap?: SpatialHeatmapCell[];
+  /** 交通运行状态上下文 */
   trafficContext: TrafficContextState;
+  /** 是否正在加载中 */
   isLoading?: boolean;
 }
 
+/** 风险预警汇总信息内部接口 */
 interface RiskAlertSummary {
+  /** 风险等级 */
   level: RiskAlertLevel;
+  /** 等级显示标签 */
   label: string;
+  /** 综合风险评分（0-1） */
   riskScore: number;
+  /** Top 5 热点节点的平均热点分 */
   topHotspotAverage: number;
+  /** 触发风险的原因描述列表 */
   reasons: string[];
+  /** 建议处置措施 */
   action: string;
+  /** 等级徽章的 CSS 类名 */
   badgeClassName: string;
+  /** 面板背景的 CSS 类名 */
   panelClassName: string;
 }
 
+/** 各风险等级的预配置样式和处置建议 */
 const LEVEL_CONFIG: Record<
   RiskAlertLevel,
   Pick<RiskAlertSummary, "label" | "action" | "badgeClassName" | "panelClassName">
@@ -50,14 +79,30 @@ const LEVEL_CONFIG: Record<
   },
 };
 
+/**
+ * 安全获取有限数值，非有限数时返回回退默认值
+ * @param value - 待检查的数值
+ * @param fallback - 回退默认值
+ * @returns 有限数值或回退值
+ */
 function finiteNumber(value: number | undefined, fallback: number): number {
   return Number.isFinite(value) ? Number(value) : fallback;
 }
 
+/**
+ * 将数值限制在 [0, 1] 范围内
+ * @param value - 输入数值
+ * @returns 钳制后的数值
+ */
 function clamp01(value: number): number {
   return Math.max(0, Math.min(value, 1));
 }
 
+/**
+ * 计算数值数组的算术平均值
+ * @param values - 数值数组
+ * @returns 平均值，空数组返回 0
+ */
 function average(values: number[]): number {
   if (values.length === 0) {
     return 0;
@@ -65,6 +110,20 @@ function average(values: number[]): number {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
+/**
+ * 构建风险预警汇总信息
+ *
+ * 综合多个维度的交通数据计算风险评分和等级：
+ * 1. 提取综合压力、车速、事件数、热点分等原始指标
+ * 2. 分别归一化为各维度应力值
+ * 3. 按权重加权求和得到综合风险评分
+ * 4. 根据阈值判定风险等级并生成原因描述
+ *
+ * @param kpiSnapshot - KPI 快照数据
+ * @param heatmap - 空间热力图数据
+ * @param trafficContext - 交通上下文状态
+ * @returns 风险预警汇总对象
+ */
 function buildRiskAlert(
   kpiSnapshot: KpiSnapshot | null | undefined,
   heatmap: SpatialHeatmapCell[],
@@ -124,13 +183,21 @@ function buildRiskAlert(
   };
 }
 
+/**
+ * 交通风险预警面板组件
+ *
+ * 渲染风险等级徽章、处置建议、核心风险指标（综合风险/场景压力/热点均值）
+ * 以及触发风险的原因标签列表。
+ */
 export function RiskAlertPanel({
   kpiSnapshot,
   heatmap = [],
   trafficContext,
   isLoading = false,
 }: RiskAlertPanelProps): JSX.Element {
+  /** 计算风险预警汇总 */
   const alert = buildRiskAlert(kpiSnapshot, heatmap, trafficContext);
+  /** 提取场景压力评分用于面板展示 */
   const pressureScore = finiteNumber(kpiSnapshot?.pressure_score, trafficContext.congestion_index / 10);
 
   return (

@@ -1,3 +1,17 @@
+"""
+数据持久化模块。
+
+本模块基于 SQLite 数据库实现交通预测系统的数据持久化功能，存储三类记录：
+1. 预测记录（prediction_record）：记录每次预测请求的参数和响应摘要。
+2. 决策记录（decision_record）：记录 LLM 决策请求的参数和策略结果。
+3. 服务日志（service_log）：记录系统运行中的事件和错误。
+
+特性：
+- 使用 WAL 模式和线程锁保证并发安全
+- 数据库文件位于 runtime_cache/traffic_system.db
+- 支持历史记录查询（带分页限制）
+- JSON 序列化支持 ensure_ascii=False 以保留中文字符
+"""
 from __future__ import annotations
 
 import json
@@ -10,52 +24,57 @@ from uuid import uuid4
 from my_traffic_system.engine import REPO_ROOT
 
 
+# 数据库文件存储目录和路径
 DB_ROOT = REPO_ROOT / "my_traffic_system" / "runtime_cache"
 DB_PATH = DB_ROOT / "traffic_system.db"
+# SQLite 忙等待超时时间（秒）
 SQLITE_TIMEOUT_SECONDS = 30.0
+# 历史记录默认和最大查询条数
 DEFAULT_HISTORY_LIMIT = 12
 MAX_HISTORY_LIMIT = 50
+# 数据库初始化的线程锁（确保只初始化一次）
 _DATABASE_LOCK = threading.Lock()
 _DATABASE_READY = False
 
 
+# 数据库建表 SQL（包含三张表和对应索引）
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS prediction_record (
-    record_id TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    model_name TEXT NOT NULL,
-    dataset_name TEXT NOT NULL,
-    sample_offset INTEGER NOT NULL DEFAULT 0,
-    horizon_steps INTEGER,
-    cache_hit INTEGER NOT NULL DEFAULT 0,
-    request_payload TEXT NOT NULL,
-    response_summary TEXT NOT NULL
+    record_id TEXT PRIMARY KEY,           -- 记录唯一标识（UUID hex）
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),  -- 创建时间
+    model_name TEXT NOT NULL,             -- 模型名称
+    dataset_name TEXT NOT NULL,           -- 数据集名称
+    sample_offset INTEGER NOT NULL DEFAULT 0,  -- 测试集样本偏移
+    horizon_steps INTEGER,                -- 预测步数
+    cache_hit INTEGER NOT NULL DEFAULT 0, -- 是否命中缓存（0/1）
+    request_payload TEXT NOT NULL,        -- 请求参数（JSON）
+    response_summary TEXT NOT NULL        -- 响应摘要（JSON）
 );
 
 CREATE INDEX IF NOT EXISTS idx_prediction_model_time
     ON prediction_record (model_name, dataset_name, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS decision_record (
-    record_id TEXT PRIMARY KEY,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    llm_provider TEXT NOT NULL,
-    llm_model TEXT NOT NULL,
-    is_fallback INTEGER NOT NULL DEFAULT 0,
-    request_payload TEXT NOT NULL,
-    strategy_text TEXT NOT NULL,
-    optimized_adjustments TEXT NOT NULL,
-    response_summary TEXT NOT NULL
+    record_id TEXT PRIMARY KEY,           -- 记录唯一标识（UUID hex）
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),  -- 创建时间
+    llm_provider TEXT NOT NULL,           -- LLM 提供商名称
+    llm_model TEXT NOT NULL,              -- LLM 模型名称
+    is_fallback INTEGER NOT NULL DEFAULT 0,  -- 是否为容灾降级（0/1）
+    request_payload TEXT NOT NULL,        -- 请求参数（JSON）
+    strategy_text TEXT NOT NULL,          -- 策略文本（可读格式）
+    optimized_adjustments TEXT NOT NULL,  -- 优化调整系数（JSON）
+    response_summary TEXT NOT NULL        -- 响应摘要（JSON）
 );
 
 CREATE INDEX IF NOT EXISTS idx_decision_provider_time
     ON decision_record (llm_provider, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS service_log (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    event_type TEXT NOT NULL,
-    level TEXT NOT NULL,
-    detail TEXT NOT NULL
+    id INTEGER PRIMARY KEY AUTOINCREMENT, -- 自增主键
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),  -- 创建时间
+    event_type TEXT NOT NULL,             -- 事件类型（如 predict_request、prediction_persistence）
+    level TEXT NOT NULL,                  -- 日志级别（如 ERROR、WARNING）
+    detail TEXT NOT NULL                  -- 事件详情
 );
 
 CREATE INDEX IF NOT EXISTS idx_service_log_event_time
@@ -64,20 +83,23 @@ CREATE INDEX IF NOT EXISTS idx_service_log_event_time
 
 
 def _configure_connection(connection: sqlite3.Connection) -> sqlite3.Connection:
-    connection.row_factory = sqlite3.Row
-    connection.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT_SECONDS * 1000)}")
-    connection.execute("PRAGMA journal_mode = WAL")
-    connection.execute("PRAGMA synchronous = NORMAL")
-    connection.execute("PRAGMA foreign_keys = ON")
+    """配置 SQLite 连接的性能和并发参数。"""
+    connection.row_factory = sqlite3.Row  # 使查询结果可通过列名访问
+    connection.execute(f"PRAGMA busy_timeout = {int(SQLITE_TIMEOUT_SECONDS * 1000)}")  # 忙等待超时
+    connection.execute("PRAGMA journal_mode = WAL")  # 启用 WAL 模式提高并发性能
+    connection.execute("PRAGMA synchronous = NORMAL")  # 平衡安全性和写入性能
+    connection.execute("PRAGMA foreign_keys = ON")  # 启用外键约束
     return connection
 
 
 def _connect_database() -> sqlite3.Connection:
+    """创建并配置一个新的数据库连接。"""
     connection = sqlite3.connect(DB_PATH, timeout=SQLITE_TIMEOUT_SECONDS)
     return _configure_connection(connection)
 
 
 def _ensure_database() -> None:
+    """确保数据库已初始化（创建目录、建表），使用双重检查锁定模式。"""
     global _DATABASE_READY
     if _DATABASE_READY:
         return
@@ -93,10 +115,12 @@ def _ensure_database() -> None:
 
 
 def _json_dumps(payload: Dict[str, Any]) -> str:
+    """将字典序列化为 JSON 字符串（保留中文、按键名排序）。"""
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
 
 
 def _json_loads(payload: str) -> Dict[str, Any]:
+    """安全地反序列化 JSON 字符串为字典，解析失败时返回空字典。"""
     try:
         loaded = json.loads(payload)
     except (TypeError, json.JSONDecodeError):
@@ -105,6 +129,7 @@ def _json_loads(payload: str) -> Dict[str, Any]:
 
 
 def normalize_history_limit(limit: Any, default: int = DEFAULT_HISTORY_LIMIT) -> int:
+    """规范化历史记录查询的条数限制，确保在 [1, MAX_HISTORY_LIMIT] 范围内。"""
     try:
         parsed = int(limit)
     except (TypeError, ValueError):
@@ -113,11 +138,24 @@ def normalize_history_limit(limit: Any, default: int = DEFAULT_HISTORY_LIMIT) ->
 
 
 def _get_connection() -> sqlite3.Connection:
+    """获取数据库连接（确保数据库已初始化）。"""
     _ensure_database()
     return _connect_database()
 
 
 def record_prediction(request_payload: Dict[str, Any], response_payload: Dict[str, Any]) -> str:
+    """
+    持久化一条预测记录。
+
+    从响应中提取摘要信息（成功状态、缓存命中、时间戳、KPI 等），
+    与请求参数一起存入 prediction_record 表。
+
+    Args:
+        request_payload: 预测请求参数字典
+        response_payload: 预测响应结果字典
+    Returns:
+        新记录的 record_id
+    """
     response_summary = {
         "success": bool(response_payload.get("success", False)),
         "service_mode": response_payload.get("service_mode"),
@@ -154,6 +192,18 @@ def record_prediction(request_payload: Dict[str, Any], response_payload: Dict[st
 
 
 def record_decision(request_payload: Dict[str, Any], response_payload: Dict[str, Any]) -> str:
+    """
+    持久化一条 LLM 决策记录。
+
+    从响应中提取摘要信息（提供商、模型、是否容灾、策略文本等），
+    与请求参数一起存入 decision_record 表。
+
+    Args:
+        request_payload: 决策请求参数字典
+        response_payload: 决策响应结果字典
+    Returns:
+        新记录的 record_id
+    """
     response_summary = {
         "success": bool(response_payload.get("success", False)),
         "llm_provider": response_payload.get("llm_provider"),
@@ -188,6 +238,16 @@ def record_decision(request_payload: Dict[str, Any], response_payload: Dict[str,
 
 
 def record_service_log(event_type: str, level: str, detail: str) -> Optional[int]:
+    """
+    持久化一条服务日志。
+
+    Args:
+        event_type: 事件类型（如 "predict_request"、"prediction_persistence"）
+        level: 日志级别（如 "ERROR"、"WARNING"）
+        detail: 事件详情
+    Returns:
+        新记录的自增 ID
+    """
     with _get_connection() as connection:
         cursor = connection.execute(
             """
@@ -201,6 +261,7 @@ def record_service_log(event_type: str, level: str, detail: str) -> Optional[int
 
 
 def _prediction_history_item(row: sqlite3.Row) -> Dict[str, Any]:
+    """将预测记录的数据库行转换为 API 响应格式的字典。"""
     response_summary = _json_loads(row["response_summary"])
     kpi_snapshot = response_summary.get("kpi_snapshot")
     model_metrics = response_summary.get("model_metrics")
@@ -223,6 +284,7 @@ def _prediction_history_item(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _decision_history_item(row: sqlite3.Row) -> Dict[str, Any]:
+    """将决策记录的数据库行转换为 API 响应格式的字典。"""
     response_summary = _json_loads(row["response_summary"])
     adjustments_payload = _json_loads(row["optimized_adjustments"])
     optimized_adjustments = adjustments_payload.get("optimized_adjustments", [])
@@ -243,6 +305,7 @@ def _decision_history_item(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _service_log_item(row: sqlite3.Row) -> Dict[str, Any]:
+    """将服务日志的数据库行转换为 API 响应格式的字典。"""
     return {
         "id": int(row["id"]),
         "created_at": row["created_at"],
@@ -253,6 +316,16 @@ def _service_log_item(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def query_history_records(limit: Any = DEFAULT_HISTORY_LIMIT) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    查询历史记录（预测记录、决策记录、服务日志）。
+
+    每类记录按创建时间倒序返回指定条数。
+
+    Args:
+        limit: 每类记录返回的最大条数
+    Returns:
+        包含 prediction_records、decision_records、service_logs 三个列表的字典
+    """
     normalized_limit = normalize_history_limit(limit)
 
     with _get_connection() as connection:
@@ -293,6 +366,7 @@ def query_history_records(limit: Any = DEFAULT_HISTORY_LIMIT) -> Dict[str, List[
     }
 
 
+# 模块公开 API
 __all__ = [
     "DB_PATH",
     "DEFAULT_HISTORY_LIMIT",

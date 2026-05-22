@@ -1,10 +1,27 @@
+/**
+ * @file 应用根组件
+ *
+ * 作为整个交通流量预测与决策推演系统的顶层组件，负责：
+ * - 渲染页面头部（系统标题、描述、标签徽章、核心参数卡片）
+ * - 管理 AI 引擎状态（在线 / 容灾回退）
+ * - 挂载 TrafficDashboard 主仪表盘组件
+ */
+
 import React, { useState } from "react";
 
 import { TrafficDashboard } from "./TrafficDashboard";
 import type { AIEngineStatus } from "./types";
 
+/** 默认的 AGCRN 模型权重文件路径 */
 const DEFAULT_WEIGHTS_PATH = "my_traffic_system/weights/agcrn_pemsd4_latest.m";
 
+/**
+ * 头部参数卡片组件
+ *
+ * 在页面头部展示单个关键参数的标签和值，采用圆角卡片样式。
+ * @param label - 参数标签文字
+ * @param value - 参数值文字
+ */
 function HeaderBadge({
   label,
   value,
@@ -20,8 +37,16 @@ function HeaderBadge({
   );
 }
 
+/**
+ * 应用根组件
+ *
+ * 渲染包含系统标题、描述信息、AI 状态标签和模型参数卡片的页面头部，
+ * 以及下方的 TrafficDashboard 主仪表盘。
+ */
 export function App(): JSX.Element {
+  /** AI 引擎运行状态（在线/容灾回退），由 TrafficDashboard 回调更新 */
   const [aiEngineStatus, setAiEngineStatus] = useState<AIEngineStatus>({});
+  /** 是否处于容灾回退模式 */
   const isFallbackMode = aiEngineStatus.isFallback === true;
 
   return (
