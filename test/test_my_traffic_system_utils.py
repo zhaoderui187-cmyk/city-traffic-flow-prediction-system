@@ -28,7 +28,8 @@ from my_traffic_system.api_server import (
     _reset_local_settings_cache,
 )
 from my_traffic_system.persistence import DB_PATH, SCHEMA_SQL, normalize_history_limit, query_history_records, record_decision
-from my_traffic_system.persistent_inference import _normalize_large_event_density, _safe_float, _safe_int
+from my_traffic_system.engine import safe_float, safe_int
+from my_traffic_system.persistent_inference import _normalize_large_event_density
 
 
 class TrafficSystemUtilsTest(unittest.TestCase):
@@ -53,10 +54,10 @@ class TrafficSystemUtilsTest(unittest.TestCase):
         验证 _safe_int 和 _safe_float 在正常输入时返回正确值，
         在非法输入（如 "bad"、"nan"）时返回默认值。
         """
-        self.assertEqual(_safe_int("12", 0), 12)
-        self.assertEqual(_safe_int("bad", 7), 7)
-        self.assertAlmostEqual(_safe_float("1.25", 0.0), 1.25)
-        self.assertAlmostEqual(_safe_float("nan", 2.5), 2.5)
+        self.assertEqual(safe_int("12", 0), 12)
+        self.assertEqual(safe_int("bad", 7), 7)
+        self.assertAlmostEqual(safe_float("1.25", 0.0), 1.25)
+        self.assertAlmostEqual(safe_float("nan", 2.5), 2.5)
 
     def test_build_model_metrics_summary_aggregates_rows(self) -> None:
         """测试模型评估指标摘要构建函数的多行聚合能力。

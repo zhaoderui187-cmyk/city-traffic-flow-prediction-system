@@ -36,6 +36,7 @@ from my_traffic_system.engine import (
     RUNTIME_CACHE_ROOT,
     get_dataset,
     get_model,
+    safe_float,
 )
 from my_traffic_system.persistence import (
     query_history_records,
@@ -295,9 +296,7 @@ def _safe_metric_float(value: Any) -> Optional[float]:
         parsed = float(value)
     except (TypeError, ValueError):
         return None
-    if not np.isfinite(parsed):
-        return None
-    return float(parsed)
+    return parsed if np.isfinite(parsed) else None
 
 
 def _find_evaluation_csv(model_name: str, dataset_name: str, weights_path: Path) -> Optional[Path]:
@@ -400,9 +399,7 @@ def _export_runtime_dataset(
     """使用 TrafficGenerator 生成合成数据集并导出为标准文件格式。"""
     try:
         generator = TrafficGenerator(**generator_params)
-    except TypeError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid generator_params: {exc}") from exc
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid generator_params: {exc}") from exc
 
     input_window = int(merged_overrides.get("input_window", 12))
@@ -443,13 +440,18 @@ def _build_runtime_args(merged_overrides: Dict[str, Any]) -> Dict[str, Any]:
 def _candidate_state_dict_variants(state_dict: Dict[str, Any]) -> List[Dict[str, Any]]:
     """生成 state_dict 的前缀去除变体（module. / model. / module.model.），兼容不同训练框架。"""
     variants = [state_dict]
-    if all(isinstance(key, str) for key in state_dict.keys()):
-        if any(key.startswith("module.") for key in state_dict.keys()):
-            variants.append({key[len("module."):]: value for key, value in state_dict.items()})
-        if any(key.startswith("model.") for key in state_dict.keys()):
-            variants.append({key[len("model."):]: value for key, value in state_dict.items()})
-        if any(key.startswith("module.model.") for key in state_dict.keys()):
-            variants.append({key[len("module.model."):]: value for key, value in state_dict.items()})
+    if not all(isinstance(key, str) for key in state_dict.keys()):
+        return variants
+    keys = list(state_dict.keys())
+    prefixes = []
+    if any(key.startswith("module.model.") for key in keys):
+        prefixes.append("module.model.")
+    if any(key.startswith("module.") for key in keys):
+        prefixes.append("module.")
+    if any(key.startswith("model.") for key in keys):
+        prefixes.append("model.")
+    for prefix in prefixes:
+        variants.append({key[len(prefix):]: value for key, value in state_dict.items() if key.startswith(prefix)})
     return variants
 
 
@@ -548,16 +550,6 @@ def _cleanup_runtime_dataset(dataset_dir: Path) -> None:
         shutil.rmtree(dataset_dir, ignore_errors=True)
 
 
-def _safe_float(value: Any, default: float = 0.0) -> float:
-    """安全转浮点数，失败返回默认值。"""
-    try:
-        if value is None:
-            return default
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
 def _infer_horizon_steps(request: LLMDecisionRequest) -> int:
     """推断预测步数：优先从 predicted_series 形状推断，其次用 horizon_steps 参数。"""
     if request.predicted_series is not None:
@@ -618,12 +610,12 @@ def _build_traffic_commander_prompt(
 
 def _estimate_congestion_score(congestion_metrics: Dict[str, Any]) -> float:
     """根据拥堵指标估算综合评分（0-100）。"""
-    congestion_index = _safe_float(congestion_metrics.get("congestion_index"), 0.0)
-    avg_speed_kmh = _safe_float(congestion_metrics.get("avg_speed_kmh"), 35.0)
-    queue_length = _safe_float(congestion_metrics.get("queue_length"), 0.0)
-    saturation = _safe_float(congestion_metrics.get("intersection_saturation"), 0.75)
-    incident_count = _safe_float(congestion_metrics.get("incident_count"), 0.0)
-    delay_index = _safe_float(congestion_metrics.get("delay_index"), 1.0)
+    congestion_index = safe_float(congestion_metrics.get("congestion_index"), 0.0)
+    avg_speed_kmh = safe_float(congestion_metrics.get("avg_speed_kmh"), 35.0)
+    queue_length = safe_float(congestion_metrics.get("queue_length"), 0.0)
+    saturation = safe_float(congestion_metrics.get("intersection_saturation"), 0.75)
+    incident_count = safe_float(congestion_metrics.get("incident_count"), 0.0)
+    delay_index = safe_float(congestion_metrics.get("delay_index"), 1.0)
 
     normalized_congestion = congestion_index * 10.0 if congestion_index <= 10 else congestion_index
     speed_penalty = max(0.0, (40.0 - avg_speed_kmh) / 40.0) * 100.0
@@ -705,8 +697,8 @@ def _mock_traffic_commander_decision(
         hotspot_text = str(hotspots)
 
     peak_period = _peak_period_label(congestion_metrics.get("peak_period", "当前时段"))
-    incident_count = int(_safe_float(congestion_metrics.get("incident_count"), 0))
-    avg_speed_kmh = round(_safe_float(congestion_metrics.get("avg_speed_kmh"), 35.0), 1)
+    incident_count = int(safe_float(congestion_metrics.get("incident_count"), 0))
+    avg_speed_kmh = round(safe_float(congestion_metrics.get("avg_speed_kmh"), 35.0), 1)
     adjustments = _build_adjustments(score, horizon_steps)
     command_level_label = _command_level_label(command_level)
 

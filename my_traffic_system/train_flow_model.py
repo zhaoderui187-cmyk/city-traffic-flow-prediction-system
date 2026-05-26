@@ -414,7 +414,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, Any]:
 
     exported_weights_path, exported_config_path = export_artifacts_if_requested(
         args=args,
-        model_cache_file=model_cache_file,
+        model_cache_file=str(model_cache_path),
         config=config,
         logger=logger,
     )

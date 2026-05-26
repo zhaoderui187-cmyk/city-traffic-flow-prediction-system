@@ -602,25 +602,24 @@ class TrafficGenerator:
         Returns:
             包含 dyna_id、type、time、entity_id、traffic_flow 列的 DataFrame
         """
-        rows = []
         time_strings = [self._format_timestamp(ts) for ts in timestamps]
-        dyna_id = 0
+        num_times = len(time_strings)
+        num_nodes = len(nodes)
+        total_rows = num_times * num_nodes
 
-        # The point-based loader expects node-major ordering here.
-        for node_index, node in enumerate(nodes):
-            for time_index, time_string in enumerate(time_strings):
-                rows.append(
-                    {
-                        "dyna_id": dyna_id,
-                        "type": "state",
-                        "time": time_string,
-                        "entity_id": node.geo_id,
-                        "traffic_flow": float(flow_matrix[time_index, node_index]),
-                    }
-                )
-                dyna_id += 1
+        dyna_ids = np.arange(total_rows, dtype=int)
+        types = np.full(total_rows, "state")
+        times = np.tile(time_strings, num_nodes)
+        entity_ids = np.repeat([node.geo_id for node in nodes], num_times)
+        traffic_flows = flow_matrix.T.flatten()
 
-        return pd.DataFrame(rows)
+        return pd.DataFrame({
+            "dyna_id": dyna_ids,
+            "type": types,
+            "time": times,
+            "entity_id": entity_ids,
+            "traffic_flow": np.round(traffic_flows, 3),
+        })
 
     def _build_dataset_config(
         self,
@@ -687,6 +686,7 @@ class TrafficGenerator:
 
     def _format_timestamp(self, timestamp: pd.Timestamp) -> str:
         """将 Pandas Timestamp 格式化为 ISO 8601 字符串。"""
+        return timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def _haversine_km(self, lon1: float, lat1: float, lon2: float, lat2: float) -> float:
         """计算两点间的 Haversine 大圆距离（单位：公里）。"""

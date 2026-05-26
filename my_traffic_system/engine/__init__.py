@@ -9,6 +9,10 @@ my_traffic_system.engine -- 训练引擎子包。
     - training_backend: 模型和执行器的动态加载与实例化
 """
 
+from typing import Any
+
+import numpy as np
+
 from .framework_adapter import (
     Batch,               # 数据批次容器
     ConfigParser,        # LibCity 配置解析器
@@ -23,6 +27,24 @@ from .framework_adapter import (
 )
 from .training_backend import load_executor_instance, load_model_instance
 
+
+def safe_float(value: Any, default: float = 0.0) -> float:
+    """安全转浮点数，NaN/Inf 或类型错误返回默认值。"""
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if np.isfinite(parsed) else default
+
+
+def safe_int(value: Any, default: int = 0) -> int:
+    """安全转整数，转换失败返回默认值。"""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 __all__ = [
     "Batch",
     "ConfigParser",
@@ -35,5 +57,7 @@ __all__ = [
     "get_model",
     "load_executor_instance",
     "load_model_instance",
+    "safe_float",
+    "safe_int",
     "set_random_seed",
 ]

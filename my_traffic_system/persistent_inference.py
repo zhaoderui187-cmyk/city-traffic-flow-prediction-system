@@ -29,7 +29,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from my_traffic_system.engine import Batch, ConfigParser, REPO_ROOT, get_dataset, get_model
+from my_traffic_system.engine import Batch, ConfigParser, REPO_ROOT, get_dataset, get_model, safe_float, safe_int
 
 
 # 模块级日志记录器
@@ -42,25 +42,6 @@ def _normalize_large_event_density(value: float) -> float:
     if value > 1.0:
         value = value / 100.0
     return float(np.clip(value, 0.0, 1.0))
-
-
-def _safe_float(value: Any, default: float) -> float:
-    """安全地将任意值转换为浮点数，非有限数或类型错误时返回默认值。"""
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError):
-        return default
-    if not np.isfinite(parsed):
-        return default
-    return parsed
-
-
-def _safe_int(value: Any, default: int) -> int:
-    """安全地将任意值转换为整数，转换失败时返回默认值。"""
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
 
 
 def _pct_change(current: float, baseline: float) -> float:
@@ -252,22 +233,21 @@ class PersistentInferenceEngine:
         if adj_mx.size == 0:
             return np.ones((self.num_nodes,), dtype=np.float32)
 
-        degree = adj_mx.sum(axis=1)
-        degree = np.asarray(degree, dtype=np.float32).reshape(-1)
+        degree = adj_mx.sum(axis=1).astype(np.float32).reshape(-1)
         if degree.size == 0:
-            degree = np.ones((self.num_nodes,), dtype=np.float32)
+            return np.ones((self.num_nodes,), dtype=np.float32)
 
-        degree_min = float(degree.min())
-        degree_ptp = float(np.ptp(degree))
+        degree_min = degree.min()
+        degree_ptp = np.ptp(degree)
         if degree_ptp < 1e-6:
             degree_norm = np.ones_like(degree)
         else:
             degree_norm = (degree - degree_min) / degree_ptp
 
-        phase = np.linspace(0.0, 2.0 * np.pi, max(self.num_nodes, 1), endpoint=False, dtype=np.float32)
+        phase = np.linspace(0.0, 2.0 * np.pi, self.num_nodes, endpoint=False, dtype=np.float32)
         corridor_bias = 0.5 + 0.25 * np.sin(phase) + 0.25 * np.cos(phase * 0.5)
         node_sensitivity = 0.58 + 0.42 * (0.7 * degree_norm + 0.3 * corridor_bias)
-        return np.clip(node_sensitivity.astype(np.float32), 0.45, 1.25)
+        return np.clip(node_sensitivity, 0.45, 1.25)
 
     def _cache_lookup(self, cache_key: str) -> Optional[Dict[str, Any]]:
         """从 LRU 缓存中查找响应，命中时将条目移到末尾（最近使用）。"""
@@ -317,20 +297,20 @@ class PersistentInferenceEngine:
         Returns:
             包含所有归一化指标和 pressure_score、peak_bias 的字典
         """
-        rainfall_mm = float(np.clip(_safe_float(scenario_params.get("rainfall_mm", 0.0), 0.0), 0.0, 100.0))
+        rainfall_mm = float(np.clip(safe_float(scenario_params.get("rainfall_mm", 0.0), 0.0), 0.0, 100.0))
         large_event_density = _normalize_large_event_density(scenario_params.get("large_event_density", 0.0))
-        holiday_factor = _clip01(_safe_float(
+        holiday_factor = _clip01(safe_float(
             scenario_params.get("holiday_factor", scenario_params.get("holiday_effect", 0.0)),
             0.0,
         ))
 
-        congestion_index = float(np.clip(_safe_float(traffic_context.get("congestion_index", 6.0), 6.0), 0.0, 10.0))
-        avg_speed_kmh = float(np.clip(_safe_float(traffic_context.get("avg_speed_kmh", 26.0), 26.0), 5.0, 250.0))
-        queue_length = float(np.clip(_safe_float(traffic_context.get("queue_length", 150.0), 150.0), 0.0, 800.0))
+        congestion_index = float(np.clip(safe_float(traffic_context.get("congestion_index", 6.0), 6.0), 0.0, 10.0))
+        avg_speed_kmh = float(np.clip(safe_float(traffic_context.get("avg_speed_kmh", 26.0), 26.0), 5.0, 250.0))
+        queue_length = float(np.clip(safe_float(traffic_context.get("queue_length", 150.0), 150.0), 0.0, 800.0))
         intersection_saturation = float(
-            np.clip(_safe_float(traffic_context.get("intersection_saturation", 1.0), 1.0), 0.6, 2.0)
+            np.clip(safe_float(traffic_context.get("intersection_saturation", 1.0), 1.0), 0.6, 2.0)
         )
-        incident_count = max(0, _safe_int(traffic_context.get("incident_count", 0), 0))
+        incident_count = max(0, safe_int(traffic_context.get("incident_count", 0), 0))
 
         congestion_norm = congestion_index / 10.0
         queue_norm = _clip01(queue_length / 320.0)
@@ -401,19 +381,17 @@ class PersistentInferenceEngine:
         holiday_norm = scenario_profile["holiday_factor"]
         peak_bias = scenario_profile["peak_bias"]
 
-        multiplier = (
-            1.0
-            + temporal_ramp * node_pattern * (
-                0.16 * event_norm
-                + 0.12 * scenario_profile["congestion_norm"]
-                + 0.10 * scenario_profile["saturation_norm"]
-                + 0.09 * scenario_profile["queue_norm"]
-                + 0.08 * scenario_profile["incident_norm"]
-                + 0.06 * holiday_norm
-                + peak_bias
-                - 0.07 * rain_norm
-            )
+        scenario_scalar = (
+            0.16 * event_norm
+            + 0.12 * scenario_profile["congestion_norm"]
+            + 0.10 * scenario_profile["saturation_norm"]
+            + 0.09 * scenario_profile["queue_norm"]
+            + 0.08 * scenario_profile["incident_norm"]
+            + 0.06 * holiday_norm
+            + peak_bias
+            - 0.07 * rain_norm
         )
+        multiplier = 1.0 + temporal_ramp * node_pattern * scenario_scalar
 
         redistribution = 1.0 + (0.03 + 0.05 * event_norm - 0.04 * rain_norm) * node_pattern
         online_window = np.maximum(x_raw * multiplier * redistribution, 0.0)
@@ -477,33 +455,36 @@ class PersistentInferenceEngine:
         actual_mean = actual_future[:, :, 0].mean(axis=0)
         predicted_mean = predicted_future.mean(axis=0) if predicted_future.ndim == 2 else predicted_future[:, 0]
 
-        base_reference = np.maximum(np.percentile(predicted_mean, 60), 1.0)
+        base_reference = max(np.percentile(predicted_mean, 60), 1.0)
         pressure = predicted_mean / base_reference
         delta = predicted_mean - actual_mean
         delta_std = float(np.std(delta)) or 1.0
         attention = np.clip(0.5 + delta / (3.0 * delta_std) + 0.25 * self.node_sensitivity, 0.0, 1.0)
         hotspot_score = np.clip(pressure * 0.55 + attention * 0.45, 0.0, 2.0)
 
-        grid_payload: List[Dict[str, Any]] = []
-        for index in range(self.num_nodes):
-            row = index // self.grid_cols
-            col = index % self.grid_cols
-            grid_payload.append(
-                {
-                    "node_index": int(index),
-                    "node_id": str(self.geo_ids[index]),
-                    "row": int(row),
-                    "col": int(col),
-                    "observed_flow": float(np.round(observed_latest[index], 3)),
-                    "actual_flow": float(np.round(actual_mean[index], 3)),
-                    "predicted_flow": float(np.round(predicted_mean[index], 3)),
-                    "delta_flow": float(np.round(delta[index], 3)),
-                    "pressure": float(np.round(pressure[index], 6)),
-                    "attention_score": float(np.round(attention[index], 6)),
-                    "hotspot_score": float(np.round(hotspot_score[index], 6)),
-                    "scenario_pressure_score": float(np.round(scenario_profile["pressure_score"], 6)),
-                }
-            )
+        indices = np.arange(self.num_nodes)
+        rows = indices // self.grid_cols
+        cols = indices % self.grid_cols
+        
+        scenario_pressure = round(scenario_profile["pressure_score"], 6)
+        
+        grid_payload = [
+            {
+                "node_index": int(i),
+                "node_id": str(self.geo_ids[i]),
+                "row": int(rows[i]),
+                "col": int(cols[i]),
+                "observed_flow": float(round(observed_latest[i], 3)),
+                "actual_flow": float(round(actual_mean[i], 3)),
+                "predicted_flow": float(round(predicted_mean[i], 3)),
+                "delta_flow": float(round(delta[i], 3)),
+                "pressure": float(round(pressure[i], 6)),
+                "attention_score": float(round(attention[i], 6)),
+                "hotspot_score": float(round(hotspot_score[i], 6)),
+                "scenario_pressure_score": scenario_pressure,
+            }
+            for i in indices
+        ]
         return grid_payload
 
     def _build_kpi_snapshot(
