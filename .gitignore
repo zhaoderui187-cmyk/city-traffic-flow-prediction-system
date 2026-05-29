@@ -31,3 +31,12 @@
 /__pycache__/
 /gcm-diagnose.log
 *.pyc
+
+# Temporary and review files
+/thesis_review/
+/thesis_revision/
+/tmp/
+/logs/
+/nul
+/.claude/
+/CONFIG_GUIDE.md

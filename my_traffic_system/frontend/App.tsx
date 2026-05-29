@@ -4,9 +4,23 @@ import React, { useState } from "react";
 
 import { TrafficDashboard } from "./TrafficDashboard";
 import { importDataset } from "./trafficApi";
-import type { AIEngineStatus } from "./types";
+import type { AIEngineStatus, TrafficModelName } from "./types";
 
-const DEFAULT_WEIGHTS_PATH = "my_traffic_system/weights/agcrn_pemsd4_latest.m";
+/** 模型名称到默认权重文件路径的映射 */
+const MODEL_WEIGHTS_MAP: Record<TrafficModelName, string> = {
+  AGCRN: "my_traffic_system/weights/agcrn_pemsd4_latest.m",
+  DCRNN: "my_traffic_system/weights/dcrnn_pemsd4_latest.m",
+  STGCN: "my_traffic_system/weights/stgcn_pemsd4_latest.m",
+  GWNet: "my_traffic_system/weights/gwnet_pemsd4_latest.m",
+};
+
+/** 模型中文名称映射 */
+const MODEL_LABELS: Record<TrafficModelName, string> = {
+  AGCRN: "AGCRN（自适应图卷积循环）",
+  DCRNN: "DCRNN（扩散卷积循环）",
+  STGCN: "STGCN（时空图卷积）",
+  GWNet: "GWNet（Graph WaveNet）",
+};
 
 /** 头部参数卡片，展示单个关键参数（标签 + 值） */
 function HeaderBadge({ label, value }: { label: string; value: string }): JSX.Element {
@@ -144,6 +158,7 @@ function DatasetImportPanel({
 export function App(): JSX.Element {
   const [aiEngineStatus, setAiEngineStatus] = useState<AIEngineStatus>({});
   const [activeDataset, setActiveDataset] = useState("PEMSD4（旧金山湾区）");
+  const [selectedModel, setSelectedModel] = useState<TrafficModelName>("AGCRN");
   const isFallbackMode = aiEngineStatus.isFallback === true;
 
   return (
@@ -158,7 +173,7 @@ export function App(): JSX.Element {
                   基于大数据的城市交通流量预测与决策推演系统
                 </h1>
                 <p className="max-w-4xl text-sm leading-7 text-slate-600">
-                  本系统面向城市交通流量预测任务，围绕 AGCRN 模型构建固定路网场景下的在线推理能力，
+                  本系统面向城市交通流量预测任务，围绕 AGCRN / DCRNN / STGCN / GWNet 多模型构建固定路网场景下的在线推理能力，
                   并结合外部情景参数扰动与大模型辅助决策，展示场景变化对短时交通流量及其疏导策略的影响过程。
                 </p>
               </div>
@@ -189,23 +204,35 @@ export function App(): JSX.Element {
 
             {/* 参数卡片 */}
             <div className="grid gap-3 sm:grid-cols-2">
-              <HeaderBadge label="核心模型" value="AGCRN" />
+              {/* 模型选择器 */}
+              <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                <div className="text-[11px] tracking-[0.22em] text-slate-500">核心模型</div>
+                <select
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value as TrafficModelName)}
+                  className="mt-2 block w-full rounded-md border border-slate-200 bg-white py-1.5 text-sm font-medium text-slate-800 outline-none transition focus:border-sky-400 focus:ring-1 focus:ring-sky-400"
+                >
+                  {Object.entries(MODEL_LABELS).map(([key, label]) => (
+                    <option key={key} value={key}>{label}</option>
+                  ))}
+                </select>
+              </div>
               <div className="relative rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
                 <div className="text-[11px] tracking-[0.22em] text-slate-500">实验数据集</div>
                 <div className="mt-2 text-sm font-medium text-slate-800">{activeDataset}</div>
                 <DatasetImportPanel onImported={(dsName) => setActiveDataset(dsName)} />
               </div>
               <HeaderBadge label="预测目标" value="交通流量（辆/小时）" />
-              <HeaderBadge label="部署权重" value="agcrn_pemsd4_latest.m" />
+              <HeaderBadge label="部署权重" value={MODEL_WEIGHTS_MAP[selectedModel].split("/").pop() ?? ""} />
             </div>
           </div>
         </header>
 
         {/* 主仪表盘 */}
         <TrafficDashboard
-          modelName="AGCRN"
+          modelName={selectedModel}
           datasetName="PEMSD4"
-          weightsPath={DEFAULT_WEIGHTS_PATH}
+          weightsPath={MODEL_WEIGHTS_MAP[selectedModel]}
           onAIEngineStatusChange={setAiEngineStatus}
         />
       </div>

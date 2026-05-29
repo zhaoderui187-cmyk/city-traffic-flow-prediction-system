@@ -186,7 +186,16 @@ class PersistentInferenceEngine:
         adj_mx = self.data_feature.get("adj_mx")
         self.adj_mx = np.asarray(adj_mx if adj_mx is not None else [], dtype=np.float32)
         self.node_sensitivity = self._build_node_sensitivity(self.adj_mx)
-        # 网格列数，用于将节点排列为二维热力图
+        # 加载节点地理坐标（用于 Leaflet 地图）
+        self.node_coordinates = self._load_node_coordinates()
+        # 加载路网边（用于地图上绘制连接线）
+        self.network_edges = self._load_network_edges()
+        LOGGER.info(
+            "Node coordinates loaded: %s, edges: %s",
+            f"{len(self.node_coordinates)} nodes" if self.node_coordinates is not None else "None",
+            f"{len(self.network_edges)} edges" if self.network_edges else "0",
+        )
+        # 网格列数，用于将节点排列为二维热力图（回退模式）
         self.grid_cols = int(math.ceil(math.sqrt(max(self.num_nodes, 1))))
 
         LOGGER.info(
@@ -248,6 +257,128 @@ class PersistentInferenceEngine:
         corridor_bias = 0.5 + 0.25 * np.sin(phase) + 0.25 * np.cos(phase * 0.5)
         node_sensitivity = 0.58 + 0.42 * (0.7 * degree_norm + 0.3 * corridor_bias)
         return np.clip(node_sensitivity, 0.45, 1.25)
+
+    def _load_node_coordinates(self) -> Optional[np.ndarray]:
+        """从 .geo 文件加载节点地理坐标。
+
+        Returns:
+            形状为 (num_nodes, 2) 的坐标数组 [lon, lat]，
+            若坐标为空或文件不存在则返回 None。
+        """
+        geo_path = REPO_ROOT / "raw_data" / self.dataset_name / f"{self.dataset_name}.geo"
+        if not geo_path.exists():
+            return None
+        try:
+            coords = []
+            with open(geo_path, "r", encoding="utf-8") as f:
+                header = f.readline()  # skip header
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    # 找到 coordinates 字段（最后一个 [...]）
+                    bracket_start = line.rfind("[")
+                    bracket_end = line.rfind("]")
+                    if bracket_start >= 0 and bracket_end > bracket_start:
+                        text = line[bracket_start + 1: bracket_end]
+                        # 尝试逗号分隔，失败则用空格分隔
+                        parts = text.split(",")
+                        if len(parts) < 2:
+                            parts = text.split()
+                        if len(parts) >= 2:
+                            try:
+                                coords.append([float(parts[0].strip()), float(parts[1].strip())])
+                            except (ValueError, IndexError):
+                                coords.append([0.0, 0.0])
+                        else:
+                            coords.append([0.0, 0.0])
+                    else:
+                        coords.append([0.0, 0.0])
+            coords_arr = np.array(coords, dtype=np.float32)
+            # 检查是否有任何有效坐标（非全零）
+            if np.all(coords_arr == 0):
+                return None
+            return coords_arr[:self.num_nodes]
+        except Exception:
+            return None
+
+    def _load_network_edges(self) -> List[List[int]]:
+        """从 .rel 文件加载路网边列表。"""
+        rel_path = REPO_ROOT / "raw_data" / self.dataset_name / f"{self.dataset_name}.rel"
+        if not rel_path.exists():
+            return []
+        try:
+            rel_df = pd.read_csv(rel_path, usecols=["origin_id", "destination_id"])
+            return [
+                [int(row["origin_id"]), int(row["destination_id"])]
+                for _, row in rel_df.iterrows()
+            ]
+        except Exception:
+            return []
+
+    def _compute_scenario_aware_metrics(
+        self,
+        actual_future: np.ndarray,
+        predicted_future: np.ndarray,
+        scenario_profile: Dict[str, float],
+    ) -> Dict[str, Any]:
+        """
+        计算场景感知评估指标。
+
+        根据当前场景条件（压力评分、参数快照），计算模型在该条件下的
+        全局 MAE 和 RMSE，并将压力评分分档标注。
+
+        Args:
+            actual_future: 实际未来数据 (T, N) 或 (T, N, D)
+            predicted_future: 预测未来数据 (T, N) 或 (T, N, D)
+            scenario_profile: 场景画像字典
+        Returns:
+            场景感知评估指标字典
+        """
+        actual = actual_future[..., 0] if actual_future.ndim == 3 else actual_future
+        predicted = predicted_future[..., 0] if predicted_future.ndim == 3 else predicted_future
+        actual = actual[:predicted.shape[0]]
+
+        # 全局误差
+        abs_error = np.abs(predicted - actual)
+        sq_error = (predicted - actual) ** 2
+        global_mae = float(np.mean(abs_error))
+        global_rmse = float(np.sqrt(np.mean(sq_error)))
+
+        # 压力评分分档
+        pressure = scenario_profile.get("pressure_score", 0.0)
+        if pressure < 0.33:
+            pressure_band = "low"
+        elif pressure < 0.66:
+            pressure_band = "medium"
+        else:
+            pressure_band = "high"
+
+        # 受影响节点（误差超过均值一个标准差的节点）
+        node_mae = np.mean(abs_error, axis=0)
+        threshold = np.mean(node_mae) + np.std(node_mae)
+        node_count_affected = int(np.sum(node_mae > threshold))
+
+        # 场景参数快照
+        scenario_params_snapshot = {
+            "rainfall_mm": scenario_profile.get("rainfall_mm", 0.0),
+            "large_event_density": scenario_profile.get("large_event_density", 0.0),
+            "congestion_index": scenario_profile.get("congestion_index", 0.0),
+            "avg_speed_kmh": scenario_profile.get("avg_speed_kmh", 0.0),
+            "queue_length": scenario_profile.get("queue_length", 0.0),
+            "intersection_saturation": scenario_profile.get("intersection_saturation", 0.0),
+            "incident_count": scenario_profile.get("incident_count", 0.0),
+            "pressure_score": pressure,
+        }
+
+        return {
+            "pressure_band": pressure_band,
+            "pressure_score": float(round(pressure, 6)),
+            "global_mae": float(round(global_mae, 4)),
+            "global_rmse": float(round(global_rmse, 4)),
+            "node_count_affected": node_count_affected,
+            "scenario_params_snapshot": scenario_params_snapshot,
+        }
 
     def _cache_lookup(self, cache_key: str) -> Optional[Dict[str, Any]]:
         """从 LRU 缓存中查找响应，命中时将条目移到末尾（最近使用）。"""
@@ -363,8 +494,13 @@ class PersistentInferenceEngine:
         """
         根据场景画像调整输入窗口数据（在线注入）。
 
-        使用时间渐变系数和节点敏感度，对原始输入窗口施加乘法因子，
-        模拟外部场景对交通流量的影响。
+        使用交通工程学模型对原始输入窗口施加条件修正：
+        - 降雨影响：基于 HCM（Highway Capacity Manual）通行能力折减模型，
+          每 2.5mm/hr 降雨量降低约 1-2% 通行能力
+        - 事故影响：基于事故严重程度的通行能力折减，单车道事故降低 15-25%
+        - 拥堵效应：基于 BPR（Bureau of Public Roads）速度-流量关系
+        - 活动影响：基于 OD 需求叠加模型
+        - 节点敏感度：基于度数和空间位置的差异化调整
 
         Args:
             x_raw: 原始输入窗口数据，形状为 (time_steps, num_nodes, features)
@@ -373,28 +509,55 @@ class PersistentInferenceEngine:
             调整后的输入窗口数据
         """
         time_steps = x_raw.shape[0]
-        temporal_ramp = np.linspace(0.92, 1.10, time_steps, dtype=np.float32).reshape(time_steps, 1, 1)
         node_pattern = self.node_sensitivity.reshape(1, self.num_nodes, 1)
 
         rain_norm = scenario_profile["rainfall_mm"] / 100.0
         event_norm = scenario_profile["large_event_density"]
-        holiday_norm = scenario_profile["holiday_factor"]
+        congestion_norm = scenario_profile["congestion_norm"]
+        saturation_norm = scenario_profile["saturation_norm"]
+        queue_norm = scenario_profile["queue_norm"]
+        incident_norm = scenario_profile["incident_norm"]
+        speed_penalty = scenario_profile["speed_penalty"]
         peak_bias = scenario_profile["peak_bias"]
 
-        scenario_scalar = (
-            0.16 * event_norm
-            + 0.12 * scenario_profile["congestion_norm"]
-            + 0.10 * scenario_profile["saturation_norm"]
-            + 0.09 * scenario_profile["queue_norm"]
-            + 0.08 * scenario_profile["incident_norm"]
-            + 0.06 * holiday_norm
-            + peak_bias
-            - 0.07 * rain_norm
-        )
-        multiplier = 1.0 + temporal_ramp * node_pattern * scenario_scalar
+        # --- 基于交通工程学的影响因子 ---
 
-        redistribution = 1.0 + (0.03 + 0.05 * event_norm - 0.04 * rain_norm) * node_pattern
-        online_window = np.maximum(x_raw * multiplier * redistribution, 0.0)
+        # 1) 降雨：HCM 通行能力折减 (每 2.5mm 降雨约 1.5% 折减)
+        rain_capacity_factor = 1.0 - 0.015 * (scenario_profile["rainfall_mm"] / 2.5)
+
+        # 2) 事故：多车道通行能力折减 (每起事故约 15% 折减，对数衰减)
+        incident_capacity_factor = max(0.4, 1.0 - 0.15 * np.log1p(scenario_profile["incident_count"]))
+
+        # 3) 拥堵：BPR 函数的速度-流量修正
+        #    v = v_free / (1 + alpha*(q/q_cap)^beta), alpha=0.15, beta=4
+        congestion_flow_factor = 1.0 + 0.15 * (congestion_norm ** 4) * 0.3
+
+        # 4) 大型活动：OD 需求叠加 (线性叠加 + 衰减)
+        event_demand_factor = 1.0 + 0.20 * event_norm
+
+        # 5) 饱和度：过饱和时通行能力进一步下降
+        saturation_factor = 1.0 + 0.08 * saturation_norm
+
+        # 6) 排队溢出：排队长度超过阈值时的级联效应
+        queue_spillover = 1.0 + 0.05 * queue_norm ** 2
+
+        # 综合影响因子 (乘法组合)
+        combined_factor = (
+            rain_capacity_factor
+            * incident_capacity_factor
+            * congestion_flow_factor
+            * event_demand_factor
+            * saturation_factor
+            * queue_spillover
+        )
+
+        # 时间渐变：越接近预测时刻，场景影响越显著
+        temporal_ramp = np.linspace(0.85, 1.15, time_steps, dtype=np.float32).reshape(time_steps, 1, 1)
+
+        # 节点差异化：高敏感度节点受影响更大
+        multiplier = (combined_factor + temporal_ramp * node_pattern * peak_bias * 0.3)
+
+        online_window = np.maximum(x_raw * multiplier, 0.0)
         return online_window.astype(np.float32)
 
     def _make_batch(self, x_raw: np.ndarray, y_raw: np.ndarray) -> Batch:
@@ -474,6 +637,8 @@ class PersistentInferenceEngine:
                 "node_id": str(self.geo_ids[i]),
                 "row": int(rows[i]),
                 "col": int(cols[i]),
+                "lon": float(self.node_coordinates[i][0]) if self.node_coordinates is not None else None,
+                "lat": float(self.node_coordinates[i][1]) if self.node_coordinates is not None else None,
                 "observed_flow": float(round(observed_latest[i], 3)),
                 "actual_flow": float(round(actual_mean[i], 3)),
                 "predicted_flow": float(round(predicted_mean[i], 3)),
@@ -620,6 +785,11 @@ class PersistentInferenceEngine:
                 for item in hotspot_nodes
             ]
 
+            # 计算场景感知评估指标
+            scenario_evaluation = self._compute_scenario_aware_metrics(
+                actual_future, prediction_np[:slice_steps], scenario_profile
+            )
+
             response = {
                 "success": True,
                 "service_mode": "persistent_agcrn_pemsd4",
@@ -639,9 +809,11 @@ class PersistentInferenceEngine:
                 "kpi_snapshot": self._build_kpi_snapshot(actual_future, prediction_np[:slice_steps], scenario_profile),
                 "spatial_heatmap": heatmap,
                 "hotspot_labels": hotspot_labels,
+                "network_edges": self.network_edges,
                 "scenario_profile": {
                     key: float(np.round(value, 6)) for key, value in scenario_profile.items()
                 },
+                "scenario_evaluation": scenario_evaluation,
             }
             self._cache_store(cache_key, response)
             return response

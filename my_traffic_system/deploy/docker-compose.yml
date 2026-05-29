@@ -10,11 +10,33 @@ services:
       MY_TRAFFIC_API_HOST: 0.0.0.0
       MY_TRAFFIC_API_PORT: 8000
       MY_TRAFFIC_CORS_ORIGINS: http://localhost
+      MY_TRAFFIC_RATE_LIMIT_DISABLED: "false"
     ports:
       - "8000:8000"
     volumes:
       - ../../my_traffic_system/runtime_cache:/app/my_traffic_system/runtime_cache
       - ../../my_traffic_system/weights:/app/my_traffic_system/weights
+      - ../../logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; r = httpx.get('http://localhost:8000/api/health'); r.raise_for_status()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+        reservations:
+          cpus: '0.5'
+          memory: 1G
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   traffic-frontend:
     build:
@@ -24,4 +46,6 @@ services:
     ports:
       - "80:80"
     depends_on:
-      - traffic-api
+      traffic-api:
+        condition: service_healthy
+    restart: unless-stopped

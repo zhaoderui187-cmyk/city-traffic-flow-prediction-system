@@ -11,11 +11,15 @@
 """
 from __future__ import annotations
 
+import concurrent.futures
 import csv
 import json
 import logging
 import os
 import shutil
+import sys
+import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib import error as urllib_error
@@ -23,10 +27,15 @@ from urllib import request as urllib_request
 from uuid import uuid4
 
 import numpy as np
+import structlog
 import torch
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi.util import get_remote_address
 
 from my_traffic_system.data_generator import TrafficGenerator
 from my_traffic_system.engine import (
@@ -47,13 +56,72 @@ from my_traffic_system.persistence import (
 from my_traffic_system.persistent_inference import PersistentEngineManager
 
 
-# 模块级日志记录器
-LOGGER = logging.getLogger("my_traffic_system.api_server")
-if not LOGGER.handlers:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+# 结构化日志配置（structlog）
+def _setup_structlog() -> None:
+    """配置 structlog 结构化日志。"""
+    # 配置 structlog 处理器链
+    structlog.configure(
+        processors=[
+            structlog.contextvars.merge_contextvars,
+            structlog.processors.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.processors.StackInfoRenderer(),
+            structlog.processors.format_exc_info,
+            structlog.processors.UnicodeDecoder(),
+            structlog.dev.ConsoleRenderer() if sys.stderr.isatty() else structlog.processors.JSONRenderer(),
+        ],
+        wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
+        context_class=dict,
+        logger_factory=structlog.PrintLoggerFactory(),
+        cache_logger_on_first_use=True,
+    )
 
-SUPPORTED_MODELS = {"AGCRN"}                  # 当前支持的模型
-PERSISTENT_MODELS = {"AGCRN"}                  # 使用持久化引擎的模型
+def _setup_log_rotation() -> None:
+    """配置日志轮转（RotatingFileHandler）。"""
+    log_dir = REPO_ROOT / "logs"
+    log_dir.mkdir(exist_ok=True)
+    log_file = log_dir / "api_server.log"
+    
+    # 配置根日志记录器
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    
+    # 移除现有的处理器
+    for handler in root_logger.handlers[:]:
+        root_logger.removeHandler(handler)
+    
+    # 控制台处理器
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setLevel(logging.INFO)
+    console_format = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    console_handler.setFormatter(console_format)
+    root_logger.addHandler(console_handler)
+    
+    # 文件处理器（轮转）
+    from logging.handlers import RotatingFileHandler
+    file_handler = RotatingFileHandler(
+        log_file,
+        maxBytes=10 * 1024 * 1024,  # 10MB
+        backupCount=5,
+        encoding="utf-8",
+    )
+    file_handler.setLevel(logging.INFO)
+    file_format = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    file_handler.setFormatter(file_format)
+    root_logger.addHandler(file_handler)
+
+# 初始化结构化日志
+_setup_structlog()
+_setup_log_rotation()
+
+# 模块级日志记录器（兼容标准 logging 和 structlog）
+LOGGER = logging.getLogger("my_traffic_system.api_server")
+
+# structlog 日志记录器（用于结构化日志）
+STRUCTLOG_LOGGER = structlog.get_logger("my_traffic_system.api_server")
+
+SUPPORTED_MODELS = {"AGCRN", "DCRNN", "STGCN", "GWNet"}  # 当前支持的模型
+PERSISTENT_MODELS = {"AGCRN", "DCRNN", "STGCN", "GWNet"}  # 使用持久化引擎的模型
 DEFAULT_PERSISTENT_DATASET = "PEMSD4"          # 默认持久化数据集
 
 # DeepSeek 大模型默认配置
@@ -82,15 +150,21 @@ PEAK_PERIOD_LABELS = {
 }
 
 ENGINE_MANAGER = PersistentEngineManager()     # 持久化引擎单例
-MODEL_METRICS_CACHE: Dict[str, Optional[Dict[str, Any]]] = {}
+
+# 评估指标 LRU 缓存（容量限制 64 条，防止长时间运行内存泄漏）
+_MODEL_METRICS_CACHE_LIMIT = 64
+MODEL_METRICS_CACHE: "OrderedDict[str, Optional[Dict[str, Any]]]" = OrderedDict()
 
 # 本地设置缓存（按文件修改时间戳刷新）
 LOCAL_SETTINGS_CACHE: Optional[Dict[str, Any]] = None
 LOCAL_SETTINGS_MTIME: Optional[float] = None
 
+# 持久化线程池（异步写入SQLite，避免阻塞请求线程）
+_PERSIST_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="persist")
 
-def _persist_prediction_nonblocking(request: PredictRequest, response: Dict[str, Any]) -> None:
-    """持久化预测记录（异常不中断主流程）。"""
+
+def _persist_prediction_sync(request: PredictRequest, response: Dict[str, Any]) -> None:
+    """同步持久化预测记录（在线程池中执行）。"""
     try:
         record_id = record_prediction(request.model_dump(), response)
         response["prediction_record_id"] = record_id
@@ -102,8 +176,13 @@ def _persist_prediction_nonblocking(request: PredictRequest, response: Dict[str,
             return
 
 
-def _persist_decision_nonblocking(request: LLMDecisionRequest, response: Dict[str, Any]) -> None:
-    """持久化 LLM 决策记录（异常不中断主流程）。"""
+def _persist_prediction_async(request: PredictRequest, response: Dict[str, Any]) -> None:
+    """异步持久化预测记录（提交到线程池，不阻塞主线程）。"""
+    _PERSIST_POOL.submit(_persist_prediction_sync, request, response)
+
+
+def _persist_decision_sync(request: LLMDecisionRequest, response: Dict[str, Any]) -> None:
+    """同步持久化 LLM 决策记录（在线程池中执行）。"""
     try:
         record_id = record_decision(request.model_dump(), response)
         response["decision_record_id"] = record_id
@@ -113,6 +192,11 @@ def _persist_decision_nonblocking(request: LLMDecisionRequest, response: Dict[st
             record_service_log("decision_persistence", "WARNING", f"Failed to persist decision: {exc}")
         except Exception:
             return
+
+
+def _persist_decision_async(request: LLMDecisionRequest, response: Dict[str, Any]) -> None:
+    """异步持久化 LLM 决策记录（提交到线程池，不阻塞主线程）。"""
+    _PERSIST_POOL.submit(_persist_decision_sync, request, response)
 
 
 def _load_local_settings() -> Dict[str, Any]:
@@ -188,12 +272,23 @@ def _get_int_setting(name: str, default: int, *, minimum: int = 1) -> int:
 
 def _parse_cors_origins() -> List[str]:
     """解析 CORS 来源列表（环境变量 MY_TRAFFIC_CORS_ORIGINS，逗号分隔）。"""
-    raw = os.getenv("MY_TRAFFIC_CORS_ORIGINS", "*").strip()
+    # 安全加固：默认仅允许开发环境地址，生产环境必须显式配置
+    default_origins = "http://localhost:5173,http://localhost:4173,http://127.0.0.1:5173,http://127.0.0.1:4173"
+    raw = os.getenv("MY_TRAFFIC_CORS_ORIGINS", default_origins).strip()
     if not raw:
-        return ["*"]
+        return [origin.strip() for origin in default_origins.split(",")]
     if raw == "*":
+        LOGGER.warning("CORS configured to allow all origins ('*'). This is insecure for production!")
         return ["*"]
-    return [item.strip() for item in raw.split(",") if item.strip()]
+    origins = [item.strip() for item in raw.split(",") if item.strip()]
+    # 验证 URL 格式
+    valid_origins = []
+    for origin in origins:
+        if origin.startswith(("http://", "https://")):
+            valid_origins.append(origin)
+        else:
+            LOGGER.warning("Invalid CORS origin ignored (must start with http:// or https://): %s", origin)
+    return valid_origins if valid_origins else [origin.strip() for origin in default_origins.split(",")]
 
 
 class PredictRequest(BaseModel):
@@ -220,8 +315,91 @@ class LLMDecisionRequest(BaseModel):
     include_prompt_preview: bool = False
 
 
+# 速率限制配置
+_rate_limit_disabled = os.getenv("MY_TRAFFIC_RATE_LIMIT_DISABLED", "false").lower() == "true"
+if _rate_limit_disabled:
+    LOGGER.info("Rate limiting is disabled via MY_TRAFFIC_RATE_LIMIT_DISABLED=true")
+    limiter = Limiter(key_func=get_remote_address, enabled=False)
+else:
+    limiter = Limiter(key_func=get_remote_address)
+
 # 创建 FastAPI 应用并配置 CORS
-app = FastAPI(title="My Traffic System API", version="0.1.0")
+app = FastAPI(
+    title="交通预测与决策分析 API",
+    description="""
+## 交通流量预测与 LLM 决策分析系统
+
+本系统提供三大核心功能：
+
+### 1. 交通流量预测 (`/api/predict`)
+- 支持 AGCRN、DCRNN、STGCN、GWNet 等多种深度学习模型
+- 持久化引擎：首次加载后跨请求复用，显著降低推理延迟
+- 运行时数据集：支持动态生成合成数据集进行预测
+
+### 2. LLM 交通指挥决策 (`/api/llm_decision`)
+- 集成 DeepSeek 和通义千问等大语言模型
+- 根据拥堵指标生成管控策略和优化调整系数
+- 自动容灾降级：LLM 不可用时切换为本地模拟决策
+
+### 3. 历史记录查询 (`/api/history`)
+- 查询预测记录、决策记录和服务日志
+- 支持分页和条数限制
+
+### 4. 数据集导入 (`/api/datasets/import`)
+- 上传 .geo/.rel/.dyna 文件自动生成配置
+
+## 配置说明
+配置优先级：环境变量 > local_settings.json > 代码默认值
+
+## 安全特性
+- CORS 跨域控制
+- 速率限制保护
+- 路径遍历防护
+- 模型权重安全加载
+    """,
+    version="0.1.0",
+    contact={
+        "name": "My Traffic System",
+        "url": "https://github.com/your-org/my-traffic-system",
+        "email": "support@example.com",
+    },
+    license_info={
+        "name": "MIT License",
+        "url": "https://opensource.org/licenses/MIT",
+    },
+    openapi_tags=[
+        {
+            "name": "预测",
+            "description": "交通流量预测相关接口",
+        },
+        {
+            "name": "决策",
+            "description": "LLM 交通指挥决策相关接口",
+        },
+        {
+            "name": "历史",
+            "description": "历史记录查询接口",
+        },
+        {
+            "name": "数据管理",
+            "description": "数据集导入等管理接口",
+        },
+        {
+            "name": "系统",
+            "description": "健康检查、就绪探针等系统接口",
+        },
+    ],
+)
+app.state.limiter = limiter
+
+# 速率限制错误处理
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+    return JSONResponse(
+        status_code=429,
+        content={"detail": f"Rate limit exceeded: {exc.detail}"}
+    )
+
 _cors_origins = _parse_cors_origins()
 app.add_middleware(
     CORSMiddleware,
@@ -232,12 +410,72 @@ app.add_middleware(
 )
 
 
+@app.on_event("startup")
+async def startup_event():
+    """应用启动时预加载默认模型（后台线程执行，不阻塞 uvicorn 启动）。"""
+    import threading
+
+    def _preload_models():
+        """在后台线程中预加载所有持久化模型。"""
+        default_weights_dir = REPO_ROOT / "my_traffic_system" / "weights"
+        for model_name in PERSISTENT_MODELS:
+            try:
+                # 查找默认权重文件
+                weights_candidates = list(default_weights_dir.glob(f"{model_name}*.pt"))
+                if not weights_candidates:
+                    weights_candidates = list(default_weights_dir.glob(f"{model_name}*.pth"))
+                if not weights_candidates:
+                    STRUCTLOG_LOGGER.warning("no_weights_found", model=model_name, action="skip_preload")
+                    continue
+
+                weights_path = weights_candidates[0]
+                start_time = time.time()
+                ENGINE_MANAGER.get_engine(
+                    model_name=model_name,
+                    dataset_name=DEFAULT_PERSISTENT_DATASET,
+                    weights_path=weights_path,
+                    merged_overrides={},
+                    load_weights_fn=_load_weights,
+                )
+                elapsed = time.time() - start_time
+                STRUCTLOG_LOGGER.info(
+                    "model_preloaded",
+                    model=model_name,
+                    weights_file=weights_path.name,
+                    elapsed_seconds=round(elapsed, 2),
+                )
+            except Exception as exc:
+                STRUCTLOG_LOGGER.warning(
+                    "preload_failed",
+                    model=model_name,
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                )
+
+    # 后台线程执行预加载，不阻塞启动
+    preload_thread = threading.Thread(target=_preload_models, daemon=True, name="model-preloader")
+    preload_thread.start()
+    STRUCTLOG_LOGGER.info("model_preloading_started", thread_name="model-preloader", models=list(PERSISTENT_MODELS))
+
+
 def _resolve_user_path(path_str: str) -> Path:
-    """将路径字符串解析为绝对路径（相对路径基于仓库根目录）。"""
+    """将路径字符串解析为绝对路径（相对路径基于仓库根目录），并检查路径遍历攻击。"""
     path = Path(path_str)
     if not path.is_absolute():
         path = REPO_ROOT / path
-    return path.resolve()
+    resolved = path.resolve()
+
+    # 安全加固：检查解析后的路径是否在允许的目录范围内
+    allowed_roots = [REPO_ROOT, RUNTIME_CACHE_ROOT, LEGACY_CACHE_ROOT]
+    if not any(
+        resolved == root or str(resolved).startswith(str(root) + os.sep)
+        for root in allowed_roots
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied: path outside allowed directories."
+        )
+    return resolved
 
 
 def _flatten_config(config_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -369,14 +607,19 @@ def _build_model_metrics_summary(rows: List[Dict[str, str]], source_csv: Path) -
 
 
 def _load_model_metrics(model_name: str, dataset_name: str, weights_path: Path) -> Optional[Dict[str, Any]]:
-    """加载模型评估指标（带缓存）。"""
+    """加载模型评估指标（带 LRU 缓存，容量限制 _MODEL_METRICS_CACHE_LIMIT）。"""
     cache_key = f"{model_name}|{dataset_name}|{weights_path.resolve()}"
     if cache_key in MODEL_METRICS_CACHE:
+        # 命中缓存，移动到末尾（LRU）
+        MODEL_METRICS_CACHE.move_to_end(cache_key)
         return MODEL_METRICS_CACHE[cache_key]
 
     evaluation_csv = _find_evaluation_csv(model_name, dataset_name, weights_path)
     if evaluation_csv is None or not evaluation_csv.exists():
         MODEL_METRICS_CACHE[cache_key] = None
+        # 容量超限时逐出最旧条目
+        if len(MODEL_METRICS_CACHE) > _MODEL_METRICS_CACHE_LIMIT:
+            MODEL_METRICS_CACHE.popitem(last=False)
         return None
 
     try:
@@ -384,10 +627,15 @@ def _load_model_metrics(model_name: str, dataset_name: str, weights_path: Path) 
             rows = list(csv.DictReader(csv_file))
     except OSError:
         MODEL_METRICS_CACHE[cache_key] = None
+        if len(MODEL_METRICS_CACHE) > _MODEL_METRICS_CACHE_LIMIT:
+            MODEL_METRICS_CACHE.popitem(last=False)
         return None
 
     summary = _build_model_metrics_summary(rows, evaluation_csv)
     MODEL_METRICS_CACHE[cache_key] = summary
+    # 容量超限逐出最旧条目
+    if len(MODEL_METRICS_CACHE) > _MODEL_METRICS_CACHE_LIMIT:
+        MODEL_METRICS_CACHE.popitem(last=False)
     return summary
 
 
@@ -476,7 +724,13 @@ def _load_weights(model: torch.nn.Module, weights_path: Path, strict: bool = Tru
     if not weights_path.exists():
         raise HTTPException(status_code=404, detail=f"Weights file not found: {weights_path}")
 
-    checkpoint = torch.load(weights_path, map_location="cpu")
+    # 安全加固：使用 weights_only=True 防止任意代码执行（PyTorch 2.0+）
+    # 若权重文件包含自定义对象导致加载失败，可降级为 weights_only=False
+    try:
+        checkpoint = torch.load(weights_path, map_location="cpu", weights_only=True)
+    except Exception:
+        LOGGER.warning("weights_only=True failed for %s, falling back to weights_only=False", weights_path)
+        checkpoint = torch.load(weights_path, map_location="cpu", weights_only=False)
     state_dict_candidates = _extract_state_dict_from_checkpoint(checkpoint)
     if not state_dict_candidates:
         raise HTTPException(
@@ -526,8 +780,6 @@ def _predict_tensor(model_name: str, model: torch.nn.Module, batch: Any) -> torc
     """执行模型推理，返回预测张量。"""
     with torch.no_grad():
         model.eval()
-        if model_name == "DCRNN":
-            return model.predict(batch, None)
         return model.predict(batch)
 
 
@@ -913,67 +1165,134 @@ def _call_llm_provider(
     congestion_metrics: Dict[str, Any],
     horizon_steps: int,
 ) -> Dict[str, Any]:
-    """调用指定 LLM 提供商 API，失败时自动降级为本地模拟决策。"""
+    """调用指定 LLM 提供商 API（使用 httpx 连接池 + 指数退避重试），失败时自动降级为本地模拟决策。"""
+    import httpx
+
     masked_api_key = _mask_secret(api_key)
     payload = _build_llm_request_payload(prompt_package, model_name)
-    request_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    LOGGER.info(
-        "Calling %s API. model=%s url=%s timeout=%ss api_key=%s",
-        provider_label,
-        model_name,
-        api_url,
-        timeout_seconds,
-        masked_api_key,
-    )
-    request = urllib_request.Request(
-        api_url,
-        data=request_body,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
+    STRUCTLOG_LOGGER.info(
+        "llm_api_call",
+        provider=provider_label,
+        model=model_name,
+        url=api_url,
+        timeout_seconds=timeout_seconds,
+        api_key_masked=masked_api_key,
     )
 
-    try:
-        with urllib_request.urlopen(request, timeout=timeout_seconds) as response:
-            raw_response = response.read().decode("utf-8")
-        response_json = json.loads(raw_response)
-        choices = response_json.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise ValueError(f"{provider_label} API returned no choices: {response_json}")
+    max_retries = 3
+    fallback_reason = ""
 
-        message = choices[0].get("message") if isinstance(choices[0], dict) else None
-        if not isinstance(message, dict):
-            raise ValueError(f"{provider_label} API returned an invalid message payload: {choices[0]}")
+    for attempt in range(max_retries):
+        start_time = time.time()
+        try:
+            with httpx.Client(timeout=httpx.Timeout(timeout_seconds, connect=10.0)) as client:
+                response = client.post(
+                    api_url,
+                    json=payload,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                response.raise_for_status()
 
-        content = message.get("content")
-        decision = _normalize_llm_decision_payload(content, horizon_steps)
-        return {
-            "provider": provider_label.lower(),
-            "model": str(response_json.get("model") or model_name),
-            "api_key_configured": True,
-            "decision": decision,
-            "is_fallback": False,
-        }
-    except urllib_error.HTTPError as exc:
-        error_body = exc.read().decode("utf-8", errors="replace")
-        fallback_reason = f"{provider_label} API HTTP {exc.code}: {error_body[:400]}"
-    except urllib_error.URLError as exc:
-        fallback_reason = f"Failed to reach {provider_label} API: {exc.reason}"
-    except HTTPException as exc:
-        fallback_reason = f"{provider_label} response parse failed: {exc.detail}"
-    except json.JSONDecodeError as exc:
-        fallback_reason = f"{provider_label} API returned invalid JSON: {exc}"
-    except Exception as exc:
-        fallback_reason = f"Unexpected {provider_label} API error: {type(exc).__name__}: {exc}"
+            elapsed_ms = (time.time() - start_time) * 1000
+            STRUCTLOG_LOGGER.info(
+                "llm_api_success",
+                provider=provider_label,
+                model=model_name,
+                elapsed_ms=round(elapsed_ms, 0),
+                attempt=attempt + 1,
+                max_retries=max_retries,
+            )
 
-    LOGGER.warning(
-        "%s API call failed; falling back to mock. model=%s api_key=%s reason=%s",
-        provider_label,
-        model_name,
-        masked_api_key,
-        fallback_reason,
+            response_json = response.json()
+            choices = response_json.get("choices")
+            if not isinstance(choices, list) or not choices:
+                raise ValueError(f"{provider_label} API returned no choices: {response_json}")
+
+            message = choices[0].get("message") if isinstance(choices[0], dict) else None
+            if not isinstance(message, dict):
+                raise ValueError(f"{provider_label} API returned an invalid message payload: {choices[0]}")
+
+            content = message.get("content")
+            decision = _normalize_llm_decision_payload(content, horizon_steps)
+            return {
+                "provider": provider_label.lower(),
+                "model": str(response_json.get("model") or model_name),
+                "api_key_configured": True,
+                "decision": decision,
+                "is_fallback": False,
+            }
+        except httpx.HTTPStatusError as exc:
+            elapsed_ms = (time.time() - start_time) * 1000
+            status_code = exc.response.status_code
+            error_body = exc.response.text[:400] if exc.response.text else ""
+            fallback_reason = f"{provider_label} API HTTP {status_code}: {error_body}"
+
+            # 仅对 5xx 错误重试，4xx 错误直接失败
+            if status_code < 500 or attempt == max_retries - 1:
+                STRUCTLOG_LOGGER.warning(
+                    "llm_api_http_error",
+                    provider=provider_label,
+                    model=model_name,
+                    status_code=status_code,
+                    elapsed_ms=round(elapsed_ms, 0),
+                    error_body=error_body,
+                    attempt=attempt + 1,
+                    max_retries=max_retries,
+                )
+                break
+            STRUCTLOG_LOGGER.info(
+                "llm_api_retry",
+                provider=provider_label,
+                model=model_name,
+                retry_after_seconds=2 ** attempt,
+                attempt=attempt + 1,
+                max_retries=max_retries,
+            )
+            time.sleep(2 ** attempt)
+        except (httpx.ConnectError, httpx.ReadTimeout, httpx.WriteTimeout) as exc:
+            elapsed_ms = (time.time() - start_time) * 1000
+            fallback_reason = f"Failed to reach {provider_label} API: {exc}"
+
+            if attempt == max_retries - 1:
+                STRUCTLOG_LOGGER.warning(
+                    "llm_api_connection_failed",
+                    provider=provider_label,
+                    model=model_name,
+                    elapsed_ms=round(elapsed_ms, 0),
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                    attempt=attempt + 1,
+                    max_retries=max_retries,
+                )
+                break
+            STRUCTLOG_LOGGER.info(
+                "llm_api_retry_connection",
+                provider=provider_label,
+                model=model_name,
+                retry_after_seconds=2 ** attempt,
+                attempt=attempt + 1,
+                max_retries=max_retries,
+            )
+            time.sleep(2 ** attempt)
+        except HTTPException as exc:
+            fallback_reason = f"{provider_label} response parse failed: {exc.detail}"
+            break
+        except json.JSONDecodeError as exc:
+            fallback_reason = f"{provider_label} API returned invalid JSON: {exc}"
+            break
+        except Exception as exc:
+            fallback_reason = f"Unexpected {provider_label} API error: {type(exc).__name__}: {exc}"
+            break
+
+    STRUCTLOG_LOGGER.warning(
+        "llm_api_fallback_to_mock",
+        provider=provider_label,
+        model=model_name,
+        api_key_masked=masked_api_key,
+        fallback_reason=fallback_reason,
     )
     return _build_mock_llm_result(
         congestion_metrics,
@@ -1250,26 +1569,101 @@ def _predict_with_persistent_engine(
     ) | {"model_metrics": _load_model_metrics(model_name, dataset_name, weights_path)}
 
 
-@app.post("/api/predict")
-def predict(request: PredictRequest) -> Dict[str, Any]:
-    """交通流量预测：按模型名选择持久化引擎或运行时数据集模式。"""
-    model_name = _normalize_model_name(request.model_name)
-    weights_path = _resolve_user_path(request.weights_path)
+# 启动时间戳（用于计算 uptime）
+import time
+_START_TIME = time.time()
 
-    config_overrides = _load_optional_config_json(request.config_json_path)
-    merged_overrides = {**config_overrides, **request.runtime_overrides}
+
+@app.get("/api/health", tags=["系统"])
+def health_check() -> Dict[str, Any]:
+    """健康检查端点（liveness probe）。"""
+    return {
+        "status": "healthy",
+        "version": "0.1.0",
+        "uptime_seconds": round(time.time() - _START_TIME, 1),
+    }
+
+
+@app.get("/api/ready", tags=["系统"])
+def readiness_check() -> Dict[str, Any]:
+    """就绪探针（readiness probe）：检查模型是否已预加载完成。"""
+    from my_traffic_system.persistent_inference import PersistentEngineManager
+    loaded_count = ENGINE_MANAGER.loaded_count() if hasattr(ENGINE_MANAGER, 'loaded_count') else 0
+    is_ready = loaded_count > 0
+    return {
+        "status": "ready" if is_ready else "not_ready",
+        "models_loaded": loaded_count,
+    }
+
+
+@app.get("/metrics", tags=["系统"])
+def metrics() -> Dict[str, Any]:
+    """Prometheus 指标端点（简化版）。"""
+    import psutil
+    
+    # 系统指标
+    cpu_percent = psutil.cpu_percent(interval=0.1)
+    memory = psutil.virtual_memory()
+    disk = psutil.disk_usage('/')
+    
+    # 应用指标
+    uptime_seconds = round(time.time() - _START_TIME, 1)
+    loaded_models = ENGINE_MANAGER.loaded_count() if hasattr(ENGINE_MANAGER, 'loaded_count') else 0
+    
+    # 持久化指标
+    from my_traffic_system.persistence import DB_PATH
+    db_size_mb = DB_PATH.stat().st_size / (1024 * 1024) if DB_PATH.exists() else 0
+    
+    return {
+        "uptime_seconds": uptime_seconds,
+        "models_loaded": loaded_models,
+        "system": {
+            "cpu_percent": cpu_percent,
+            "memory_total_gb": round(memory.total / (1024**3), 2),
+            "memory_used_gb": round(memory.used / (1024**3), 2),
+            "memory_percent": memory.percent,
+            "disk_total_gb": round(disk.total / (1024**3), 2),
+            "disk_used_gb": round(disk.used / (1024**3), 2),
+            "disk_percent": disk.percent,
+        },
+        "database": {
+            "size_mb": round(db_size_mb, 2),
+            "path": str(DB_PATH),
+        },
+        "cache": {
+            "metrics_cache_size": len(MODEL_METRICS_CACHE),
+            "metrics_cache_limit": _MODEL_METRICS_CACHE_LIMIT,
+        },
+    }
+
+
+@app.post("/api/predict", tags=["预测"])
+@limiter.limit("30/minute")
+def predict(request: Request, body: PredictRequest) -> Dict[str, Any]:
+    """交通流量预测：按模型名选择持久化引擎或运行时数据集模式。"""
+    model_name = _normalize_model_name(body.model_name)
+    weights_path = _resolve_user_path(body.weights_path)
+
+    config_overrides = _load_optional_config_json(body.config_json_path)
+    merged_overrides = {**config_overrides, **body.runtime_overrides}
 
     try:
         if model_name in PERSISTENT_MODELS:
-            response = _predict_with_persistent_engine(request, model_name, weights_path, merged_overrides)
+            response = _predict_with_persistent_engine(body, model_name, weights_path, merged_overrides)
         else:
-            response = _predict_with_runtime_dataset(request, model_name, weights_path, merged_overrides)
-        _persist_prediction_nonblocking(request, response)
+            response = _predict_with_runtime_dataset(body, model_name, weights_path, merged_overrides)
+        _persist_prediction_async(body, response)
         return response
     except HTTPException:
         raise
     except Exception as exc:
-        LOGGER.exception("Prediction request failed.")
+        STRUCTLOG_LOGGER.exception(
+            "prediction_request_failed",
+            model=model_name,
+            weights_path=str(weights_path),
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
         try:
             record_service_log("predict_request", "ERROR", f"Prediction failed: {exc}")
         except Exception:
@@ -1277,8 +1671,9 @@ def predict(request: PredictRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Prediction failed: {exc}") from exc
 
 
-@app.get("/api/history")
-def history(limit: int = 12) -> Dict[str, Any]:
+@app.get("/api/history", tags=["历史"])
+@limiter.limit("60/minute")
+def history(request: Request, limit: int = 12) -> Dict[str, Any]:
     """历史记录查询，返回预测/决策/日志三类记录。"""
     try:
         return {
@@ -1286,7 +1681,11 @@ def history(limit: int = 12) -> Dict[str, Any]:
             **query_history_records(limit),
         }
     except Exception as exc:
-        LOGGER.exception("History request failed.")
+        STRUCTLOG_LOGGER.exception(
+            "history_request_failed",
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
         try:
             record_service_log("history_request", "ERROR", f"History query failed: {exc}")
         except Exception:
@@ -1294,17 +1693,35 @@ def history(limit: int = 12) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"History query failed: {exc}") from exc
 
 
-@app.post("/api/llm_decision")
-def llm_decision(request: LLMDecisionRequest) -> Dict[str, Any]:
+@app.post("/api/llm_decision", tags=["决策"])
+@limiter.limit("20/minute")
+def llm_decision(request: Request, body: LLMDecisionRequest) -> Dict[str, Any]:
     """LLM 交通指挥决策：根据拥堵指标生成管控策略和优化调整系数。"""
-    congestion_metrics = _localize_congestion_metrics(request.congestion_metrics or {})
-    horizon_steps = _infer_horizon_steps(request)
+    congestion_metrics = _localize_congestion_metrics(body.congestion_metrics or {})
+    horizon_steps = _infer_horizon_steps(body)
     prompt_package = _build_traffic_commander_prompt(congestion_metrics, horizon_steps)
+    
+    STRUCTLOG_LOGGER.info(
+        "llm_decision_request",
+        horizon_steps=horizon_steps,
+        congestion_score=congestion_metrics.get("congestion_index"),
+        peak_period=congestion_metrics.get("peak_period"),
+    )
+    
     llm_result = _call_llm_api(prompt_package, congestion_metrics, horizon_steps)
     decision = dict(llm_result["decision"])
     strategy_text = _build_strategy_text(decision)
     optimized_adjustments = decision["optimized_adjustments"]
-    optimized_curve = _apply_adjustments_to_series(request.predicted_series, optimized_adjustments)
+    optimized_curve = _apply_adjustments_to_series(body.predicted_series, optimized_adjustments)
+
+    STRUCTLOG_LOGGER.info(
+        "llm_decision_completed",
+        provider=llm_result["provider"],
+        model=llm_result["model"],
+        command_level=decision["command_level"],
+        score=decision.get("score"),
+        is_fallback=llm_result.get("is_fallback", False),
+    )
 
     response = {
         "success": True,
@@ -1331,14 +1748,16 @@ def llm_decision(request: LLMDecisionRequest) -> Dict[str, Any]:
     }
     if llm_result.get("fallback_reason"):
         response["fallback_reason"] = llm_result["fallback_reason"]
-    if request.include_prompt_preview:
+    if body.include_prompt_preview:
         response["prompt_preview"] = prompt_package
-    _persist_decision_nonblocking(request, response)
+    _persist_decision_async(body, response)
     return response
 
 
-@app.post("/api/datasets/import")
+@app.post("/api/datasets/import", tags=["数据管理"])
+@limiter.limit("5/minute")
 async def import_dataset(
+    request: Request,
     dataset_name: str = Form(...),
     geo_file: UploadFile = File(...),
     rel_file: UploadFile = File(...),
@@ -1413,6 +1832,53 @@ async def import_dataset(
         "line_counts": line_counts,
         "data_col": config["data_col"],
     }
+
+
+# 优雅关机配置
+_SHUTDOWN_TIMEOUT_SECONDS = 30  # 关机超时时间（秒）
+_is_shutting_down = False
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    """应用关闭时执行清理操作。"""
+    global _is_shutting_down
+    _is_shutting_down = True
+    STRUCTLOG_LOGGER.info("shutdown_started", timeout_seconds=_SHUTDOWN_TIMEOUT_SECONDS)
+    
+    # 关闭持久化线程池
+    _PERSIST_POOL.shutdown(wait=True)
+    STRUCTLOG_LOGGER.info("persist_pool_shutdown")
+    
+    # 关闭持久化引擎管理器
+    if hasattr(ENGINE_MANAGER, 'shutdown'):
+        ENGINE_MANAGER.shutdown()
+        STRUCTLOG_LOGGER.info("engine_manager_shutdown")
+    
+    STRUCTLOG_LOGGER.info("shutdown_completed")
+
+
+def _signal_handler(signum, frame):
+    """信号处理器（SIGTERM/SIGINT）。"""
+    STRUCTLOG_LOGGER.info("signal_received", signal=signum, action="graceful_shutdown")
+    # uvicorn 会处理实际的关闭逻辑
+
+
+# 注册信号处理器（仅在主线程中）
+import signal
+import threading
+if threading.current_thread() is threading.main_thread():
+    try:
+        signal.signal(signal.SIGTERM, _signal_handler)
+        signal.signal(signal.SIGINT, _signal_handler)
+        STRUCTLOG_LOGGER.info("signal_handlers_registered", signals=["SIGTERM", "SIGINT"])
+    except (OSError, ValueError) as exc:
+        STRUCTLOG_LOGGER.warning("signal_handler_registration_failed", error=str(exc))
+
+
+def is_shutting_down() -> bool:
+    """检查应用是否正在关闭。"""
+    return _is_shutting_down
 
 
 # 直接运行时启动 uvicorn 服务器

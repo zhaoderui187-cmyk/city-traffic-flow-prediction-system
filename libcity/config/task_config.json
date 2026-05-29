@@ -1,8 +1,23 @@
 {
   "traffic_state_pred": {
-    "allowed_model": ["AGCRN"],
+    "allowed_model": ["AGCRN", "DCRNN", "STGCN", "GWNet"],
     "allowed_dataset": ["PEMSD4"],
     "AGCRN": {
+      "dataset_class": "TrafficStatePointDataset",
+      "executor": "TrafficStateExecutor",
+      "evaluator": "TrafficStateEvaluator"
+    },
+    "DCRNN": {
+      "dataset_class": "TrafficStatePointDataset",
+      "executor": "TrafficStateExecutor",
+      "evaluator": "TrafficStateEvaluator"
+    },
+    "STGCN": {
+      "dataset_class": "TrafficStatePointDataset",
+      "executor": "TrafficStateExecutor",
+      "evaluator": "TrafficStateEvaluator"
+    },
+    "GWNet": {
       "dataset_class": "TrafficStatePointDataset",
       "executor": "TrafficStateExecutor",
       "evaluator": "TrafficStateEvaluator"

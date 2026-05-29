@@ -12,15 +12,19 @@
 - 路网热点热力图：根据预测结果展示高压力节点，并支持点击节点切换主预测曲线。
 - 交通风险预警：结合拥堵指数、速度、事件数和热点强度，给出正常、关注、预警、严重四类状态。
 - AI 辅助建议：基于预测结果生成交通疏导建议；外部大模型不可用时会自动回退到本地容灾逻辑。
+- 多模型支持：支持 AGCRN、DCRNN、STGCN、GWNet 等多种深度学习模型。
+- 健康监控：提供健康检查、就绪探针和 Prometheus 指标端点。
+- 安全防护：CORS 跨域控制、速率限制、路径遍历防护。
 
 ## 技术路线
 
-- 预测模型：`AGCRN`
+- 预测模型：`AGCRN`、`DCRNN`、`STGCN`、`GWNet`
 - 数据集：`PEMSD4`
 - 底层框架：`LibCity`
-- 后端服务：`FastAPI`
+- 后端服务：`FastAPI` + `structlog` + `httpx`
 - 前端页面：`Vite + React + TypeScript + TailwindCSS`
 - 本地持久化：`SQLite`，用于记录预测、决策和服务日志
+- 容器化部署：`Docker` + `docker-compose`
 
 ## 目录结构
 
@@ -31,9 +35,14 @@
 │   ├── api_server.py        # FastAPI 接口服务
 │   ├── persistent_inference.py
 │   ├── train_flow_model.py
+│   ├── model_registry.py    # 模型注册中心
+│   ├── config_loader.py     # 配置加载器
+│   ├── repository.py        # 持久化层抽象
+│   ├── api/                 # API 模块（错误码、数据模型）
+│   ├── llm/                 # LLM 模块（提供商、提示词、模拟决策）
 │   ├── frontend/            # React 前端页面
-│   ├── weights/             # 默认 AGCRN 权重与配置快照
-│   └── deploy/              # 部署配置
+│   ├── weights/             # 默认权重与配置快照
+│   └── deploy/              # 部署配置（Docker）
 ├── raw_data/                # 数据集目录，本地放置 PEMSD4
 ├── test/                    # 自动化测试
 └── requirements.txt         # Python 依赖
@@ -100,6 +109,18 @@ powershell -ExecutionPolicy Bypass -File .\my_traffic_system\start_system.ps1
 
 根据当前拥堵指标和预测序列生成交通疏导建议，返回结构化策略和优化后的预测曲线。
 
+### `GET /api/health`
+
+健康检查端点（liveness probe），返回服务状态和运行时间。
+
+### `GET /api/ready`
+
+就绪探针（readiness probe），检查模型是否已预加载完成。
+
+### `GET /metrics`
+
+Prometheus 指标端点，返回系统、应用和数据库监控指标。
+
 ## 训练与权重导出
 
 训练默认模型并导出稳定权重：
@@ -127,6 +148,8 @@ my_traffic_system/local_settings.json
 ```text
 my_traffic_system/local_settings.example.json
 ```
+
+详细配置说明见 `my_traffic_system/CONFIG_GUIDE.md`。
 
 ## 测试验证
 

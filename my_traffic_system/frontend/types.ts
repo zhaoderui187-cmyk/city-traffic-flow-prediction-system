@@ -18,8 +18,8 @@ export type NumericTensor =
   | number[][][]
   | number[][][][];
 
-/** 支持的交通预测模型名称枚举（当前仅支持 AGCRN） */
-export type TrafficModelName = "AGCRN";
+/** 支持的交通预测模型名称枚举（支持 AGCRN / DCRNN / STGCN / GWNet 四种模型） */
+export type TrafficModelName = "AGCRN" | "DCRNN" | "STGCN" | "GWNet";
 /** 风险预警等级：正常 / 关注 / 预警 / 严重 */
 export type RiskAlertLevel = "normal" | "watch" | "warning" | "critical";
 
@@ -107,6 +107,10 @@ export interface SpatialHeatmapCell {
   row: number;
   /** 热力图中的列位置 */
   col: number;
+  /** 经度（地理坐标，可选） */
+  lon?: number | null;
+  /** 纬度（地理坐标，可选） */
+  lat?: number | null;
   /** 观测流量 */
   observed_flow: number;
   /** 实际流量 */
@@ -153,6 +157,22 @@ export interface ModelMetricsSummary {
   note?: string;
 }
 
+/** 场景感知评估指标，描述当前场景条件下的模型预测表现 */
+export interface ScenarioAwareMetrics {
+  /** 压力等级分档：低/中/高 */
+  pressure_band: "low" | "medium" | "high";
+  /** 当前场景压力评分 */
+  pressure_score: number;
+  /** 当前场景下全局平均绝对误差 */
+  global_mae: number;
+  /** 当前场景下全局均方根误差 */
+  global_rmse: number;
+  /** 受影响节点数量 */
+  node_count_affected: number;
+  /** 场景参数快照 */
+  scenario_params_snapshot: Record<string, number | string>;
+}
+
 /** 模型预测响应，包含预测张量、KPI、热力图和评估指标等完整结果 */
 export interface TrafficPredictResponse {
   /** 请求是否成功 */
@@ -197,10 +217,14 @@ export interface TrafficPredictResponse {
   spatial_heatmap?: SpatialHeatmapCell[];
   /** 热点区域标签列表（可选） */
   hotspot_labels?: string[];
+  /** 路网边列表，每项为 [origin_node_index, dest_node_index]（可选） */
+  network_edges?: number[][];
   /** 情景特征分布（可选） */
   scenario_profile?: Record<string, number>;
   /** 模型评估指标（可选） */
   model_metrics?: ModelMetricsSummary | null;
+  /** 场景感知评估指标（可选） */
+  scenario_evaluation?: ScenarioAwareMetrics | null;
 }
 
 /** 向 LLM 大模型发送决策请求的载荷结构 */

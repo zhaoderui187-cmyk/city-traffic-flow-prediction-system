@@ -22,6 +22,7 @@ import { ModelMetricsPanel } from "./ModelMetricsPanel";
 import { RiskAlertPanel } from "./RiskAlertPanel";
 import { TrafficHeatmapPanel } from "./TrafficHeatmapPanel";
 import { TrafficForecastChart } from "./TrafficForecastChart";
+import { ModelComparePanel } from "./ModelComparePanel";
 import {
   requestLlmDecision,
   requestPrediction,
@@ -657,7 +658,7 @@ export function TrafficDashboard({
             isLoading={isLoading}
           />
 
-          <ModelMetricsPanel metrics={modelMetrics} />
+          <ModelMetricsPanel metrics={modelMetrics} scenarioEvaluation={predictResponseSnapshot?.scenario_evaluation ?? null} />
 
           <section className="rounded-[24px] border border-slate-200 bg-white p-4 shadow-sm">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -695,9 +696,26 @@ export function TrafficDashboard({
 
           <TrafficHeatmapPanel
             heatmap={predictResponseSnapshot?.spatial_heatmap ?? []}
+            networkEdges={predictResponseSnapshot?.network_edges}
             selectedNodeIndex={selectedNodeIndex}
             onNodeSelect={setSelectedNodeIndex}
             isLoading={isLoading}
+          />
+
+          {/* 多模型对比面板 */}
+          <ModelComparePanel
+            models={[
+              { name: "AGCRN", weightsPath: "my_traffic_system/weights/agcrn_pemsd4_latest.m", color: "#3b82f6", label: "AGCRN（自适应图卷积循环）" },
+              { name: "DCRNN", weightsPath: "my_traffic_system/weights/dcrnn_pemsd4_latest.m", color: "#f59e0b", label: "DCRNN（扩散卷积循环）" },
+              { name: "STGCN", weightsPath: "my_traffic_system/weights/stgcn_pemsd4_latest.m", color: "#10b981", label: "STGCN（时空图卷积）" },
+              { name: "GWNet", weightsPath: "my_traffic_system/weights/gwnet_pemsd4_latest.m", color: "#8b5cf6", label: "GWNet（Graph WaveNet）" },
+            ]}
+            datasetName={datasetName}
+            scenarioParams={{
+              rainfall_mm: environmentParams.rainfall_mm,
+              large_event_density: environmentParams.large_event_density,
+            }}
+            trafficContext={trafficContext as unknown as Record<string, number | string>}
           />
         </div>
       </div>

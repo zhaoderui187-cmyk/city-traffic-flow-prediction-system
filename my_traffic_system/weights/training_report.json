@@ -1,0 +1,17 @@
+{
+  "DCRNN": {
+    "status": "failed",
+    "error": "Expected all tensors to be on the same device, but found at least two devices, cpu and cuda:0! (when checking argument for argument mat2 in method wrapper_CUDA_bmm)",
+    "elapsed_seconds": 11.6
+  },
+  "STGCN": {
+    "status": "failed",
+    "error": "Given groups=1, weight of size [12, 8, 1, 1], expected input[64, 12, 128, 307] to have 8 channels, but got 12 channels instead",
+    "elapsed_seconds": 10.4
+  },
+  "GWNet": {
+    "status": "failed",
+    "error": "mat1 and mat2 shapes cannot be multiplied (235776x64 and 32x32)",
+    "elapsed_seconds": 9.3
+  }
+}
