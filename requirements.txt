@@ -3,14 +3,14 @@
 # CUDA-enabled PyTorch 2.6.0
 
 numpy==2.2.6
-torch==2.6.0
+torch==2.12.1
 scipy==1.15.3
 pandas==2.3.3
 scikit-learn==1.7.2
 
 fastapi==0.135.1
 uvicorn==0.42.0
-python-multipart==0.0.20
+python-multipart==0.0.31
 pydantic==2.12.5
 
 # 新增依赖：异步HTTP客户端、结构化日志、速率限制、系统监控
